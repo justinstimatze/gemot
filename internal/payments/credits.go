@@ -168,9 +168,9 @@ const (
 // CreditCost returns the credit cost for a model.
 func CreditCost(model string) int {
 	switch model {
-	case "claude-opus-4-6":
+	case "claude-opus-5-5", "claude-opus-4-6":
 		return CostOpus
-	case "claude-haiku-4-5":
+	case "claude-haiku-5-5", "claude-haiku-4-5":
 		return CostHaiku
 	default:
 		return CostSonnet

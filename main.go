@@ -206,7 +206,7 @@ func cmdServe(httpMode bool, addr string) {
 	}
 	// LLM content screening (Haiku classifier for position moderation)
 	if cfg.AnthropicKey != "" {
-		screeningClient := llm.NewClient(cfg.AnthropicKey, "claude-haiku-4-5")
+		screeningClient := llm.NewClient(cfg.AnthropicKey, llm.ClassifyModel)
 		svc.SetContentClassifier(screeningClient.Classify)
 	}
 

@@ -1,7 +1,9 @@
 package llm
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -76,5 +78,75 @@ func TestAllowedModels(t *testing.T) {
 	}
 	if AllowedModels[""] {
 		t.Error("empty string should not be allowed")
+	}
+}
+
+func TestStrictSchemaClosesObjectsAndDropsUnsupportedKeys(t *testing.T) {
+	in := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"items": map[string]any{
+				"type":     "array",
+				"maxItems": 5,
+				"minItems": 3,
+				"items": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"n": map[string]any{"type": "integer", "minimum": 0}},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(StrictSchema(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["additionalProperties"] != false {
+		t.Errorf("top object not closed: %v", out)
+	}
+	arr := out["properties"].(map[string]any)["items"].(map[string]any)
+	if _, ok := arr["maxItems"]; ok {
+		t.Errorf("maxItems kept: %v", arr)
+	}
+	if _, ok := arr["minItems"]; ok {
+		t.Errorf("minItems > 1 kept: %v", arr)
+	}
+	inner := arr["items"].(map[string]any)
+	if inner["additionalProperties"] != false {
+		t.Errorf("nested object not closed: %v", inner)
+	}
+	if _, ok := inner["properties"].(map[string]any)["n"].(map[string]any)["minimum"]; ok {
+		t.Errorf("minimum kept")
+	}
+	if _, ok := in["additionalProperties"]; ok {
+		t.Errorf("input schema was mutated")
+	}
+}
+
+func TestStrictSchemaOrdersPropertiesByRequired(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"subtopics":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"topic_description": map[string]any{"type": "string"},
+			"topic_name":        map[string]any{"type": "string"},
+			"zzz_extra":         map[string]any{"type": "string"},
+		},
+		"required": []string{"topic_name", "topic_description", "subtopics"},
+	}
+	b, err := json.Marshal(StrictSchema(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	name := strings.Index(s, `"topic_name"`)
+	desc := strings.Index(s, `"topic_description"`)
+	subs := strings.Index(s, `"subtopics"`)
+	extra := strings.Index(s, `"zzz_extra"`)
+	if !(name < desc && desc < subs && subs < extra) {
+		t.Errorf("properties not in required order: %s", s)
 	}
 }

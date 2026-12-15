@@ -4,6 +4,12 @@ All notable changes to gemot are documented here.
 
 ## Unreleased
 
+### Claude 5.5 models, structured outputs, blind first round — 2026-12-15
+
+- **Default model is now `claude-sonnet-5-5`**; `claude-opus-5-5` and `claude-haiku-5-5` are accepted per call, and the 4.x IDs still work. Content screening moved to `claude-haiku-5-5`. The cost tracker carries current list prices, which also corrects Opus 4.6 (was $15/$75, is $5/$25) and Haiku 4.5 (was $0.80/$4, is $1/$5). Credit prices per analyze are unchanged.
+- **Structured calls use `output_config.format`** in place of a forced `output` tool, which the 5.5 models reject with a 400. `llm.StrictSchema` closes every object, drops keywords structured outputs does not support (such as `maxItems`; the code already enforces the caps after parsing), and writes properties in the order the schema's `required` lists them. Without that ordering, Go's alphabetical map keys put `subtopics` before `topic_name`, and Sonnet 5.5 returned an empty taxonomy on 5 of 6 tries. Refusals and `max_tokens` cut-offs now return a clear error. Temperature is sent only to the 4.x models that accept it.
+- **`blind_first_round` rule**: an agent reads no other agent's round-1 position until it has published its own and, when `min_participants` is set, that many agents have published. `get_positions` (MCP and A2A) takes an optional `agent_id` for this; export and the `position_submitted` event leave sealed content out. On by default in the `jury` and `review` templates.
+
 ### Whole-repo review fixes: SSE shutdown panic, admin-token URL leak, sandbox quota gaps — 2026-08-28
 
 A full-repository `/code-review` pass (broader than the OAuth-flow diff review above) surfaced 10 findings; 5 are fixed here, 5 deliberately deferred for one-at-a-time review later:

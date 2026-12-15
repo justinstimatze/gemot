@@ -45,9 +45,9 @@ func TestUnknownModelFallsBackToSonnet(t *testing.T) {
 	tr.Record("d1", "unknown-model", 1_000_000, 0)
 
 	u := tr.Get("d1")
-	// Sonnet input pricing: $3.0/M tokens = $3.0 for 1M tokens
-	if u.EstCostUSD < 2.9 || u.EstCostUSD > 3.1 {
-		t.Errorf("expected ~$3.0 for unknown model fallback, got %f", u.EstCostUSD)
+	// Sonnet 5.5 input pricing: $2.0/M tokens = $2.0 for 1M tokens
+	if u.EstCostUSD < 1.9 || u.EstCostUSD > 2.1 {
+		t.Errorf("expected ~$2.0 for unknown model fallback, got %f", u.EstCostUSD)
 	}
 }
 
@@ -112,19 +112,27 @@ func TestConcurrentAccess(t *testing.T) {
 func TestModelPricing(t *testing.T) {
 	tr := NewTracker()
 
-	// Opus: $15/M input, $75/M output
+	// Opus 4.6: $5/M input, $25/M output
 	tr.Record("opus", "claude-opus-4-6", 1_000_000, 1_000_000)
 	u := tr.Get("opus")
-	expected := 15.0 + 75.0 // $90
+	expected := 5.0 + 25.0 // $30
 	if u.EstCostUSD < expected-0.1 || u.EstCostUSD > expected+0.1 {
 		t.Errorf("opus pricing: got %f, want ~%f", u.EstCostUSD, expected)
 	}
 
-	// Haiku: $0.80/M input, $4.0/M output
+	// Haiku 4.5: $1/M input, $5/M output
 	tr.Record("haiku", "claude-haiku-4-5", 1_000_000, 1_000_000)
 	u = tr.Get("haiku")
-	expected = 0.80 + 4.0 // $4.80
+	expected = 1.0 + 5.0 // $6
 	if u.EstCostUSD < expected-0.1 || u.EstCostUSD > expected+0.1 {
 		t.Errorf("haiku pricing: got %f, want ~%f", u.EstCostUSD, expected)
+	}
+
+	// Haiku 5.5: $0.10/M input, $0.50/M output
+	tr.Record("haiku55", "claude-haiku-5-5", 1_000_000, 1_000_000)
+	u = tr.Get("haiku55")
+	expected = 0.10 + 0.50 // $0.60
+	if u.EstCostUSD < expected-0.01 || u.EstCostUSD > expected+0.01 {
+		t.Errorf("haiku 5.5 pricing: got %f, want ~%f", u.EstCostUSD, expected)
 	}
 }

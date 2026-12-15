@@ -1,11 +1,13 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,12 +33,41 @@ type ContextKeyModel struct{}
 
 // ContextKeyTemperature overrides the sampling temperature for a specific
 // request. Anthropic's default is 1.0; calibration runs set 0 so per-call
-// variance doesn't drown out the rates being measured (60→28 swings on
-// the same 25 questions, 2026-06-05).
+// variance doesn't drown out the rates being measured. Only models in
+// samplingModels accept it; for the rest it is not sent.
 type ContextKeyTemperature struct{}
 
-// AllowedModels is the set of models agents can request.
+// DefaultModel is the analysis model used when GEMOT_MODEL is unset.
+const DefaultModel = "claude-sonnet-5-5"
+
+// ClassifyModel screens position content.
+const ClassifyModel = "claude-haiku-5-5"
+
+// AllowedModels is the set of models agents can request. The 4.x models stay
+// accepted so existing callers that name one keep working.
 var AllowedModels = map[string]bool{
+	"claude-sonnet-5-5": true,
+	"claude-opus-5-5":   true,
+	"claude-haiku-5-5":  true,
+	"claude-sonnet-4-6": true,
+	"claude-opus-4-6":   true,
+	"claude-haiku-4-5":  true,
+}
+
+// AllowedModelList returns AllowedModels as a sorted, comma-separated string
+// for error messages.
+func AllowedModelList() string {
+	names := make([]string, 0, len(AllowedModels))
+	for m := range AllowedModels {
+		names = append(names, m)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+// samplingModels accept a non-default temperature. Claude 4.7 and later
+// models reject one with a 400.
+var samplingModels = map[string]bool{
 	"claude-sonnet-4-6": true,
 	"claude-opus-4-6":   true,
 	"claude-haiku-4-5":  true,
@@ -113,20 +144,11 @@ func retryDelay(attempt int) time.Duration {
 	return delay
 }
 
-// StructuredOutput sends a prompt and parses the response into the target type
-// using the tool_use pattern for structured output. Retries on rate limit errors.
-// The API semaphore is released before retry sleeps to avoid starvation.
+// StructuredOutput sends a prompt and parses the response into the target type,
+// with the schema enforced by the API's structured outputs
+// (output_config.format). Retries on rate limit errors. The API semaphore is
+// released before retry sleeps to avoid starvation.
 func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, schema map[string]any, target any) error {
-	schemaJSON, err := json.Marshal(schema)
-	if err != nil {
-		return fmt.Errorf("marshaling schema: %w", err)
-	}
-
-	var inputSchema anthropic.ToolInputSchemaParam
-	if err := json.Unmarshal(schemaJSON, &inputSchema); err != nil {
-		return fmt.Errorf("unmarshaling schema to param: %w", err)
-	}
-
 	// Allow per-request model override via context
 	model := c.model
 	if override, ok := ctx.Value(ContextKeyModel{}).(string); ok && override != "" {
@@ -134,31 +156,24 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 	}
 
 	params := anthropic.MessageNewParams{
-		Model:     model,
-		MaxTokens: 4096,
+		Model: model,
+		// Room for adaptive thinking ahead of the JSON answer.
+		MaxTokens: 16000,
 		System: []anthropic.TextBlockParam{
-			// Cache the tools+system prefix. The analysis pipeline fires many
-			// StructuredOutput calls that share the same (large) instruction +
-			// tool-schema prefix and vary only in the user prompt, so a cache
-			// breakpoint here turns repeated full-price input into 0.1x cache
-			// reads — a cost + latency win on every deliberation, not just runs.
+			// Cache the system prefix. The analysis pipeline fires many
+			// StructuredOutput calls that share the same (large) instruction
+			// prefix and vary only in the user prompt, so a cache breakpoint
+			// here turns repeated full-price input into 0.1x cache reads.
 			{Text: system, CacheControl: anthropic.CacheControlEphemeralParam{}},
 		},
 		Messages: []anthropic.MessageParam{
 			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
-		Tools: []anthropic.ToolUnionParam{
-			{
-				OfTool: &anthropic.ToolParam{
-					Name:        "output",
-					Description: anthropic.String("Output structured result"),
-					InputSchema: inputSchema,
-				},
-			},
+		OutputConfig: anthropic.OutputConfigParam{
+			Format: anthropic.JSONOutputFormatParam{Schema: StrictSchema(schema)},
 		},
-		ToolChoice: anthropic.ToolChoiceParamOfTool("output"),
 	}
-	if temp, ok := ctx.Value(ContextKeyTemperature{}).(float64); ok {
+	if temp, ok := ctx.Value(ContextKeyTemperature{}).(float64); ok && samplingModels[model] {
 		params.Temperature = anthropic.Float(temp)
 	}
 
@@ -212,25 +227,161 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 		"input", resp.Usage.InputTokens, "output", resp.Usage.OutputTokens,
 		"cache_read", resp.Usage.CacheReadInputTokens, "cache_write", resp.Usage.CacheCreationInputTokens)
 
+	switch resp.StopReason {
+	case anthropic.StopReasonRefusal:
+		return fmt.Errorf("model declined the request (stop_reason refusal)")
+	case anthropic.StopReasonMaxTokens:
+		return fmt.Errorf("response hit max_tokens before the JSON was complete")
+	}
 	for _, block := range resp.Content {
-		if block.Type == "tool_use" {
-			tu := block.AsToolUse()
-			if tu.Name == "output" {
-				return json.Unmarshal(tu.Input, target)
-			}
+		if block.Type == "text" {
+			return json.Unmarshal([]byte(block.AsText().Text), target)
 		}
 	}
 
-	return fmt.Errorf("no tool_use block in response")
+	return fmt.Errorf("no text block in response")
+}
+
+// unsupportedSchemaKeys are JSON Schema keywords structured outputs rejects.
+var unsupportedSchemaKeys = []string{
+	"maxItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+	"minLength", "maxLength", "multipleOf",
+}
+
+// StrictSchema returns a copy of schema that structured outputs accepts:
+// every object gets additionalProperties false, and keywords the API does
+// not support are dropped. A dropped bound stays in the prompt's own
+// wording, so the model still sees it.
+func StrictSchema(schema map[string]any) map[string]any {
+	out, _ := strictNode(schema).(map[string]any)
+	return out
+}
+
+func strictNode(v any) any {
+	switch n := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(n)+1)
+		for k, val := range n {
+			m[k] = strictNode(val)
+		}
+		for _, k := range unsupportedSchemaKeys {
+			delete(m, k)
+		}
+		if mi, ok := m["minItems"]; ok {
+			if f, ok := toFloat(mi); ok && f > 1 {
+				delete(m, "minItems")
+			}
+		}
+		if t, _ := m["type"].(string); t == "object" {
+			m["additionalProperties"] = false
+			if props, ok := m["properties"].(map[string]any); ok {
+				m["properties"] = orderProperties(props, m["required"])
+			}
+		}
+		return m
+	case []any:
+		out := make([]any, len(n))
+		for i, val := range n {
+			out[i] = strictNode(val)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(n))
+		for i, val := range n {
+			out[i] = strictNode(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// orderedProperties marshals a schema's properties in a fixed order. The
+// model writes structured output in property order, and a Go map marshals
+// its keys alphabetically, which can put a list ahead of the name it
+// belongs to (subtopics before topic_name). Writing the required fields in
+// the order the schema lists them keeps the model's answer in the order the
+// prompt asks for it.
+type orderedProperties struct {
+	keys   []string
+	values map[string]any
+}
+
+func (o orderedProperties) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range o.keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		kb, err := json.Marshal(k)
+		if err != nil {
+			return nil, err
+		}
+		vb, err := json.Marshal(o.values[k])
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(vb)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// orderProperties lists the required fields first, in their required order,
+// then any other properties alphabetically.
+func orderProperties(props map[string]any, required any) orderedProperties {
+	var req []string
+	switch r := required.(type) {
+	case []string:
+		req = r
+	case []any:
+		for _, v := range r {
+			if s, ok := v.(string); ok {
+				req = append(req, s)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	keys := make([]string, 0, len(props))
+	for _, k := range req {
+		if _, ok := props[k]; ok && !seen[k] {
+			keys = append(keys, k)
+			seen[k] = true
+		}
+	}
+	rest := make([]string, 0, len(props))
+	for k := range props {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	return orderedProperties{keys: append(keys, rest...), values: props}
+}
+
+func toFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
 }
 
 // Classify sends a short prompt and returns the text response.
-// Uses Haiku for speed and cost (~$0.001 per call). Retries on rate limit errors.
+// Uses Haiku for speed and cost. Retries on rate limit errors.
 // The API semaphore is released before retry sleeps to avoid starvation.
 func (c *Client) Classify(ctx context.Context, system, prompt string) (string, error) {
 	params := anthropic.MessageNewParams{
-		Model:     "claude-haiku-4-5",
+		Model:     ClassifyModel,
 		MaxTokens: 100,
+		// A one-word verdict needs no reasoning, and thinking would spend
+		// the 100-token budget before the answer.
+		Thinking: anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}},
 		System: []anthropic.TextBlockParam{
 			{Text: system, CacheControl: anthropic.CacheControlEphemeralParam{}},
 		},

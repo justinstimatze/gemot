@@ -26,9 +26,12 @@ func NewTracker() *Tracker {
 
 // Model pricing: input $/M tokens, output $/M tokens
 var modelPricing = map[string][2]float64{
+	"claude-sonnet-5-5": {2.0, 10.0},
+	"claude-opus-5-5":   {4.0, 20.0},
+	"claude-haiku-5-5":  {0.10, 0.50},
 	"claude-sonnet-4-6": {3.0, 15.0},
-	"claude-opus-4-6":   {15.0, 75.0},
-	"claude-haiku-4-5":  {0.80, 4.0},
+	"claude-opus-4-6":   {5.0, 25.0},
+	"claude-haiku-4-5":  {1.0, 5.0},
 }
 
 // Record adds a single LLM call's usage to a deliberation's total.
@@ -50,7 +53,7 @@ func (t *Tracker) Record(deliberationID, model string, inputTokens, outputTokens
 
 	pricing, ok := modelPricing[model]
 	if !ok {
-		pricing = modelPricing["claude-sonnet-4-6"]
+		pricing = modelPricing["claude-sonnet-5-5"]
 	}
 	u.EstCostUSD = float64(u.InputTokens)*pricing[0]/1_000_000 + float64(u.OutputTokens)*pricing[1]/1_000_000
 }

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/justinstimatze/gemot/internal/llm"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
 
@@ -53,7 +54,7 @@ func PaymentRequiredError(cfg Config, scope ChallengeScope, description string) 
 		if cfg.DefaultModel != "" {
 			scope.Model = cfg.DefaultModel
 		} else {
-			scope.Model = "claude-sonnet-4-6"
+			scope.Model = llm.DefaultModel
 		}
 	}
 

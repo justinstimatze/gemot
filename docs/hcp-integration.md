@@ -268,7 +268,7 @@ relabelled as coming from a more trusted issuer than the principal used.
 ## Deliberately not done
 
 - **No HCP client.** The name currently covers two overlapping papers, a
-  research demo from one of the authors ([tobinsouth/hcp-demo](https://github.com/tobinsouth/hcp-demo),
+  research demo from one of the authors (tobinsouth/hcp-demo, since removed,
   tied to a NeurIPS submission), a [Loyal Agents GitHub org](https://github.com/loyalagents),
   and at least four sites claiming it — plus a separate near-identical effort
   in [context-schema](https://github.com/vidursharma202-del/context-schema).
