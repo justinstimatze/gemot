@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/justinstimatze/gemot/internal/llm"
 )
 
 type Config struct {
@@ -112,7 +114,7 @@ func Load() *Config {
 	cfg := &Config{
 		DatabaseURL:      envOr("DATABASE_URL", "postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable"),
 		AnthropicKey:     envOr("ANTHROPIC_API_KEY", os.Getenv("GEMOT_ANTHROPIC_KEY")),
-		Model:            envOr("GEMOT_MODEL", "claude-sonnet-4-6"),
+		Model:            envOr("GEMOT_MODEL", llm.DefaultModel),
 		Analyzer:         os.Getenv("GEMOT_ANALYZER"),
 		StabilitySamples: envInt("GEMOT_STABILITY_SAMPLES", 0),
 		// Defaults updated 2026-04-19 per feedback_darpa_always_on: the
@@ -139,13 +141,7 @@ func Load() *Config {
 	}
 
 	// Validate model is in known set
-	validModels := map[string]bool{
-		"claude-sonnet-4-6":         true,
-		"claude-opus-4-6":           true,
-		"claude-haiku-4-5":          true,
-		"claude-haiku-4-5-20251001": true,
-	}
-	if !validModels[cfg.Model] {
+	if !llm.AllowedModels[cfg.Model] {
 		fmt.Fprintf(os.Stderr, "gemot: WARNING: unknown GEMOT_MODEL %q — analysis may fail\n", cfg.Model)
 	}
 

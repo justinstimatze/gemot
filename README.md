@@ -114,7 +114,7 @@ The **synthesizer** cross-references both: vote-based clusters replace text-base
 | `dispute_crux` | Challenge a crux classification with your correction | Free |
 | `update_result` | Overwrite an analysis result for a round (creator/participant; `result_json`) | Free |
 
-Paid `analyze` actions take an optional per-call **`model`** (`claude-sonnet-4-6` default, `claude-opus-4-6`, or `claude-haiku-4-5`), which sets the credit cost: **Sonnet 60 / Opus 300 / Haiku 20**. Anonymous callers get 20 of these paid calls free per day per IP.
+Paid `analyze` actions take an optional per-call **`model`** (`claude-sonnet-5-5` default, `claude-opus-5-5`, or `claude-haiku-5-5`; the 4.x IDs `claude-sonnet-4-6`, `claude-opus-4-6` and `claude-haiku-4-5` are still accepted), which sets the credit cost: **Sonnet 60 / Opus 300 / Haiku 20**. Anonymous callers get 20 of these paid calls free per day per IP.
 
 ### `decide`
 
@@ -189,7 +189,7 @@ To add authentication, set `GEMOT_API_SECRET=your-secret-here` and pass it as a 
 |---|---|---|---|
 | `DATABASE_URL` | Yes | `postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable` | Postgres connection string |
 | `ANTHROPIC_API_KEY` | Yes | — | Anthropic API key for LLM analysis |
-| `GEMOT_MODEL` | No | `claude-sonnet-4-6` | Default model (`claude-sonnet-4-6`, `claude-opus-4-6`, `claude-haiku-4-5`) |
+| `GEMOT_MODEL` | No | `claude-sonnet-5-5` | Default model (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, or a 4.x ID listed above) |
 | `GEMOT_API_SECRET` | No | — | Bearer token for auth. Unset = dev mode (no auth, rate-limited) |
 | `GEMOT_BASE_URL` | No | — | Public URL for Stripe checkout return links |
 | `STRIPE_SECRET_KEY` | No | — | Stripe API key (only for paid hosting) |

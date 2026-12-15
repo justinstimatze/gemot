@@ -682,7 +682,11 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 						round = &r
 					}
 				}
-				positions, err := svc.GetPositions(ctx, str(s, "deliberation_id"), excludeAgent, round)
+				viewer := ""
+				if aid := str(s, "agent_id"); aid != "" {
+					viewer = scope(aid)
+				}
+				positions, err := svc.VisiblePositions(ctx, str(s, "deliberation_id"), viewer, excludeAgent, round)
 				if err != nil {
 					writeA2AError(w, req.ID, -32603, sanitizeError(err))
 					return

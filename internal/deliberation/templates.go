@@ -49,7 +49,7 @@ var templates = map[string]Template{
 		DefaultMaxPart:     12,
 		SuggestedThreshold: 0.92,
 		AnalysisHint:       "Jury deliberation: near-unanimity required. Flag any holdout positions explicitly — they represent genuine disagreement that must be addressed, not overridden. Identify what information would change a holdout's mind. The goal is shared understanding, not majority rule.",
-		DefaultRules:       map[string]any{"min_participants": 6, "cooling_period_minutes": 15},
+		DefaultRules:       map[string]any{"min_participants": 6, "cooling_period_minutes": 15, RuleBlindFirstRound: true},
 	},
 	"consensus": {
 		Name:               "consensus",
@@ -76,7 +76,7 @@ var templates = map[string]Template{
 		DefaultMaxPart:     10,
 		SuggestedThreshold: 0.75,
 		AnalysisHint:       "Review panel: distinguish blocking concerns (must be addressed before approval) from suggestions (nice-to-have improvements). Identify where reviewers agree the work is sound. Flag security or correctness issues with higher weight than style preferences.",
-		DefaultRules:       map[string]any{"min_participants": 2},
+		DefaultRules:       map[string]any{"min_participants": 2, RuleBlindFirstRound: true},
 	},
 	"roberts_rules": {
 		Name:               "roberts_rules",

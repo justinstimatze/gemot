@@ -1172,11 +1172,18 @@ func (s *Service) SubmitPositionWithSigningID(ctx context.Context, deliberationI
 		return nil, err
 	}
 	s.audit("participate:submit_position", deliberationID, agentID)
-	s.emitWithData("position_submitted", deliberationID, agentID, p.ID, map[string]any{
+	eventData := map[string]any{
 		"position_id": p.ID,
 		"content":     p.Content,
 		"round":       p.Round,
-	})
+	}
+	if p.Round == 1 && RuleBool(d, RuleBlindFirstRound, false) {
+		// The event stream has no viewer to check, so a sealed round's
+		// content never goes out on it; agents read it through
+		// get_positions once the round opens for them.
+		delete(eventData, "content")
+	}
+	s.emitWithData("position_submitted", deliberationID, agentID, p.ID, eventData)
 	return p, nil
 }
 
@@ -1195,6 +1202,63 @@ func (s *Service) GetPositions(ctx context.Context, deliberationID string, exclu
 		return filtered, nil
 	}
 	return positions, nil
+}
+
+// RuleBlindFirstRound seals round-1 positions. While it holds, an agent
+// reads no other agent's round-1 position until it has published its own
+// and, when the deliberation sets min_participants, until that many agents
+// have published. Each opening view is then formed before seeing the rest.
+const RuleBlindFirstRound = "blind_first_round"
+
+// VisiblePositions is GetPositions as seen by viewerAgentID (scoped; empty
+// for a caller that names no agent). Under blind_first_round it leaves out
+// other agents' round-1 positions while the round is sealed for the viewer.
+// Internal callers that need every position, such as analysis, use
+// GetPositions.
+func (s *Service) VisiblePositions(ctx context.Context, deliberationID, viewerAgentID string, excludeAgentID *string, round *int) ([]Position, error) {
+	positions, err := s.GetPositions(ctx, deliberationID, excludeAgentID, round)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := s.FirstRoundSealed(ctx, deliberationID, viewerAgentID)
+	if err != nil || !sealed {
+		return positions, err
+	}
+	visible := make([]Position, 0, len(positions))
+	for _, p := range positions {
+		if p.Round != 1 || (viewerAgentID != "" && p.AgentID == viewerAgentID) {
+			visible = append(visible, p)
+		}
+	}
+	return visible, nil
+}
+
+// FirstRoundSealed reports whether other agents' round-1 positions are
+// hidden from viewerAgentID.
+func (s *Service) FirstRoundSealed(ctx context.Context, deliberationID, viewerAgentID string) (bool, error) {
+	d, err := s.store.GetDeliberation(ctx, deliberationID)
+	if err != nil {
+		return false, err
+	}
+	if !RuleBool(d, RuleBlindFirstRound, false) || d.Round > 1 {
+		return false, nil
+	}
+	if viewerAgentID == "" {
+		return true, nil
+	}
+	round1 := 1
+	positions, err := s.store.GetPositions(ctx, deliberationID, &round1)
+	if err != nil {
+		return false, err
+	}
+	agents := map[string]bool{}
+	for _, p := range positions {
+		agents[p.AgentID] = true
+	}
+	if !agents[viewerAgentID] {
+		return true, nil
+	}
+	return len(agents) < RuleInt(d, "min_participants", 0), nil
 }
 
 func (s *Service) Vote(ctx context.Context, deliberationID, agentID, positionID string, value int, qualifier, caveat string, criterionID ...string) error {

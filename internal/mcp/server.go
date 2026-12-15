@@ -140,7 +140,7 @@ func newServer(s *server) *sdkmcp.Server {
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name: "deliberation",
 		Description: `Manage deliberations. Actions:
-- create: Create a new deliberation (topic, description, template, group_id, deadline_minutes, rules, visibility, max_participants, type, principal_policy, signature_policy)
+- create: Create a new deliberation (topic, description, template, group_id, deadline_minutes, rules, visibility, max_participants, type, principal_policy, signature_policy). rules can set blind_first_round:true so each agent states its round-1 position before reading anyone else's (sealed until it publishes its own and min_participants agents have published)
 - get: Get status/stats of a deliberation (deliberation_id)
 - list: List all deliberations (limit, offset)
 - list_by_group: List deliberations in a group (group_id, limit, offset)
@@ -156,7 +156,7 @@ func newServer(s *server) *sdkmcp.Server {
 - submit_position: Submit your position (deliberation_id, agent_id, content; optional: model_family, group, conviction, reservation, on_behalf_of, interests, draft, metadata, signature, principal_credential)
 - publish_position: Publish a draft position (position_id)
 - vote: Vote on a position — value: -2=strongly_disagree, -1=disagree_with_caveats, 0=mixed, 1=agree_with_caveats, 2=strongly_agree (deliberation_id, agent_id, position_id, value; optional: qualifier, caveat, criterion_id, signature)
-- get_positions: Get all positions (deliberation_id; optional: round, exclude_agent_id, group, shuffle)
+- get_positions: Get all positions (deliberation_id; optional: agent_id, round, exclude_agent_id, group, shuffle). Under the blind_first_round rule, pass your agent_id: other agents' round-1 positions stay hidden until you have published yours
 - get_context: Get your personal context — cluster, allies, cruxes (deliberation_id, agent_id)
 - withdraw: Withdraw from a deliberation (deliberation_id, agent_id)
 - register_key: Register a base64 ed25519 public key for this agent (agent_id, public_key; optional: algo)
@@ -637,7 +637,11 @@ func (s *server) handleParticipate(ctx context.Context, _ *sdkmcp.CallToolReques
 		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
 			return errResult(err)
 		}
-		positions, err := s.svc.GetPositions(ctx, args.DeliberationID, args.ExcludeAgentID, args.Round)
+		viewer := ""
+		if args.AgentID != "" {
+			viewer = scopeAgentID(ctx, args.AgentID)
+		}
+		positions, err := s.svc.VisiblePositions(ctx, args.DeliberationID, viewer, args.ExcludeAgentID, args.Round)
 		if err != nil {
 			return errResult(err)
 		}
@@ -656,6 +660,9 @@ func (s *server) handleParticipate(ctx context.Context, _ *sdkmcp.CallToolReques
 			rng.Shuffle(len(positions), func(i, j int) {
 				positions[i], positions[j] = positions[j], positions[i]
 			})
+		}
+		if sealed, _ := s.svc.FirstRoundSealed(ctx, args.DeliberationID, viewer); sealed {
+			return jsonResultWithHints(positions, "Round 1 is sealed (blind_first_round): other agents' positions appear once you have published yours with this agent_id and min_participants agents have published.")
 		}
 		return jsonResult(positions)
 
@@ -702,7 +709,7 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 			return errResult(fmt.Errorf("deliberation_id is required"))
 		}
 		if args.Model != "" && !llm.AllowedModels[args.Model] {
-			return errResult(fmt.Errorf("unsupported model %q — allowed: claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5", args.Model))
+			return errResult(fmt.Errorf("unsupported model %q — allowed: %s", args.Model, llm.AllowedModelList()))
 		}
 		// Per-key rate limit BEFORE any funding consumption (credits OR
 		// MPP credential). A rejected request must not charge the caller.
@@ -983,7 +990,7 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 			return errResult(fmt.Errorf("document is required — pass the content to review"))
 		}
 		if args.Model != "" && !llm.AllowedModels[args.Model] {
-			return errResult(fmt.Errorf("unsupported model %q — allowed: claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5", args.Model))
+			return errResult(fmt.Errorf("unsupported model %q — allowed: %s", args.Model, llm.AllowedModelList()))
 		}
 		// expert_panel doesn't have a deliberation_id at issue time — the
 		// panel CREATES the deliberation. Scope binds tool/action/model
@@ -1526,5 +1533,5 @@ func (s *server) resolveModel(model string) string {
 	if s.mppCfg.DefaultModel != "" {
 		return s.mppCfg.DefaultModel
 	}
-	return "claude-sonnet-4-6"
+	return llm.DefaultModel
 }

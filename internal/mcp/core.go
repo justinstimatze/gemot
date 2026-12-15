@@ -230,8 +230,8 @@ func CoreExportDeliberation(ctx context.Context, svc *deliberation.Service, deli
 		return nil, err
 	}
 
-	// Get all positions (no round filter)
-	positions, err := svc.GetPositions(ctx, deliberationID, nil, nil)
+	// Get all positions (no round filter); a sealed first round stays sealed.
+	positions, err := svc.VisiblePositions(ctx, deliberationID, "", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("getting positions: %w", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/justinstimatze/gemot/internal/auth"
 	"github.com/justinstimatze/gemot/internal/chitgate"
 	"github.com/justinstimatze/gemot/internal/deliberation"
+	"github.com/justinstimatze/gemot/internal/llm"
 	"github.com/justinstimatze/gemot/internal/payments"
 	"github.com/justinstimatze/gemot/internal/principal"
 	"github.com/justinstimatze/gemot/internal/store"
@@ -103,7 +104,7 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 	// what actually gets invoked.
 	defaultModel := os.Getenv("GEMOT_MODEL")
 	if defaultModel == "" {
-		defaultModel = "claude-sonnet-4-6"
+		defaultModel = llm.DefaultModel
 	}
 	mppCfg := payments.Config{
 		StripeSecretKey: os.Getenv("STRIPE_SECRET_KEY"),
@@ -697,7 +698,7 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 			return
 		}
 
-		positions, err := svc.GetPositions(r.Context(), deliberationID, nil, nil)
+		positions, err := svc.VisiblePositions(r.Context(), deliberationID, "", nil, nil)
 		if err != nil {
 			jsonError(w, http.StatusInternalServerError, "internal_error", "failed to get positions", "retry, or report at https://gemot.dev/contact")
 			return

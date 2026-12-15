@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/justinstimatze/gemot/internal/llm"
 )
 
 func TestPaymentRequiredError_WithProfileID(t *testing.T) {
@@ -327,8 +329,11 @@ func TestPaymentRequiredError_PerModelAmount(t *testing.T) {
 		{"claude-haiku-4-5", "50"},
 		{"claude-sonnet-4-6", "50"},
 		{"claude-opus-4-6", "150"},
+		{"claude-haiku-5-5", "50"},
+		{"claude-sonnet-5-5", "50"},
+		{"claude-opus-5-5", "150"},
 		// Empty model is defensively resolved inside PaymentRequiredError
-		// to "claude-sonnet-4-6" — credential must always be model-bound.
+		// to llm.DefaultModel — credential must always be model-bound.
 		{"", "50"},
 	}
 	for _, tc := range cases {
@@ -369,7 +374,7 @@ func TestPaymentRequiredError_PerModelAmount(t *testing.T) {
 			// Empty input model is defensively resolved to Sonnet.
 			wantModel := tc.model
 			if wantModel == "" {
-				wantModel = "claude-sonnet-4-6"
+				wantModel = llm.DefaultModel
 			}
 			if scopeMap["model"] != wantModel {
 				t.Errorf("scope.model = %v, want %v", scopeMap["model"], wantModel)
