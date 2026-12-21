@@ -4,6 +4,10 @@ All notable changes to gemot are documented here.
 
 ## Unreleased
 
+### Sonnet 5.6 — 2026-12-21
+
+- **Default model is now `claude-sonnet-5-6`**, at the same list price as Sonnet 5.5. `claude-sonnet-5-5` is still accepted per call, and credit prices per analyze are unchanged.
+
 ### Claude 5.5 models, structured outputs, blind first round — 2026-12-15
 
 - **Default model is now `claude-sonnet-5-5`**; `claude-opus-5-5` and `claude-haiku-5-5` are accepted per call, and the 4.x IDs still work. Content screening moved to `claude-haiku-5-5`. The cost tracker carries current list prices, which also corrects Opus 4.6 (was $15/$75, is $5/$25) and Haiku 4.5 (was $0.80/$4, is $1/$5). Credit prices per analyze are unchanged.

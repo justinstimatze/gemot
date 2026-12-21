@@ -331,6 +331,7 @@ func TestPaymentRequiredError_PerModelAmount(t *testing.T) {
 		{"claude-opus-4-6", "150"},
 		{"claude-haiku-5-5", "50"},
 		{"claude-sonnet-5-5", "50"},
+		{"claude-sonnet-5-6", "50"},
 		{"claude-opus-5-5", "150"},
 		// Empty model is defensively resolved inside PaymentRequiredError
 		// to llm.DefaultModel — credential must always be model-bound.

@@ -38,7 +38,7 @@ type ContextKeyModel struct{}
 type ContextKeyTemperature struct{}
 
 // DefaultModel is the analysis model used when GEMOT_MODEL is unset.
-const DefaultModel = "claude-sonnet-5-5"
+const DefaultModel = "claude-sonnet-5-6"
 
 // ClassifyModel screens position content.
 const ClassifyModel = "claude-haiku-5-5"
@@ -46,6 +46,7 @@ const ClassifyModel = "claude-haiku-5-5"
 // AllowedModels is the set of models agents can request. The 4.x models stay
 // accepted so existing callers that name one keep working.
 var AllowedModels = map[string]bool{
+	"claude-sonnet-5-6": true,
 	"claude-sonnet-5-5": true,
 	"claude-opus-5-5":   true,
 	"claude-haiku-5-5":  true,
