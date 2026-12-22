@@ -45,7 +45,7 @@ func TestUnknownModelFallsBackToSonnet(t *testing.T) {
 	tr.Record("d1", "unknown-model", 1_000_000, 0)
 
 	u := tr.Get("d1")
-	// Sonnet 5.5 input pricing: $2.0/M tokens = $2.0 for 1M tokens
+	// Sonnet 5.6 input pricing: $2.0/M tokens = $2.0 for 1M tokens
 	if u.EstCostUSD < 1.9 || u.EstCostUSD > 2.1 {
 		t.Errorf("expected ~$2.0 for unknown model fallback, got %f", u.EstCostUSD)
 	}

@@ -26,6 +26,7 @@ func NewTracker() *Tracker {
 
 // Model pricing: input $/M tokens, output $/M tokens
 var modelPricing = map[string][2]float64{
+	"claude-sonnet-5-6": {2.0, 10.0},
 	"claude-sonnet-5-5": {2.0, 10.0},
 	"claude-opus-5-5":   {4.0, 20.0},
 	"claude-haiku-5-5":  {0.10, 0.50},
@@ -53,7 +54,7 @@ func (t *Tracker) Record(deliberationID, model string, inputTokens, outputTokens
 
 	pricing, ok := modelPricing[model]
 	if !ok {
-		pricing = modelPricing["claude-sonnet-5-5"]
+		pricing = modelPricing["claude-sonnet-5-6"]
 	}
 	u.EstCostUSD = float64(u.InputTokens)*pricing[0]/1_000_000 + float64(u.OutputTokens)*pricing[1]/1_000_000
 }
