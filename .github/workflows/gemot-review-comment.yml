@@ -133,7 +133,9 @@ jobs:
           CRUX_COUNT=$(echo "$CONTEXT" | jq -e '.result.relevant_cruxes | arrays | length')
           CRUX_LIST=""
           if [ "$CRUX_COUNT" -gt 0 ]; then
-            CRUX_LIST=$(echo "$CONTEXT" | jq -r '.result.relevant_cruxes[] | "- **\(.crux_claim // .claim)** (\(.controversy_score // 0 | . * 100 | floor)% controversial)"')
+            # A model wrote the claim after reading the diff. As a code span it
+            # can't mention people, add links or HTML, or start a new line.
+            CRUX_LIST=$(echo "$CONTEXT" | jq -r '.result.relevant_cruxes[] | "- **`\(.crux_claim // .claim | gsub("[`\\s]+"; " "))`** (\(.controversy_score // 0 | . * 100 | floor)% controversial)"')
           fi
 
           cat > /tmp/pr-comment.md << COMMENT_EOF
