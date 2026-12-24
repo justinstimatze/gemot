@@ -152,7 +152,8 @@ func retryDelay(attempt int) time.Duration {
 // (output_config.format) and checked again here: since Sonnet 5.6 the API can
 // stop with schema_enforcement_failed, a 200 whose text is empty or cut short.
 // The same request can succeed the next time, so it is sent once more. A
-// refusal or a full max_tokens would most likely repeat, so those are not.
+// refusal, a full max_tokens or a full context window would most likely repeat,
+// so those are not.
 func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, schema map[string]any, target any) error {
 	// Allow per-request model override via context
 	model := c.model
@@ -193,10 +194,12 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 			return fmt.Errorf("model declined the request (stop_reason refusal)")
 		case anthropic.StopReasonMaxTokens:
 			return fmt.Errorf("response hit max_tokens before the JSON was complete")
+		case anthropic.StopReasonModelContextWindowExceeded:
+			return fmt.Errorf("response filled the context window before the JSON was complete")
 		}
-		var text string
-		if text, err = structuredText(resp, schema); err == nil {
-			return json.Unmarshal([]byte(text), target)
+		var reply []byte
+		if reply, err = structuredReply(resp, schema); err == nil {
+			return json.Unmarshal(reply, target)
 		}
 		slog.Warn("LLM reply unusable", "try", try, "max_tries", 2, "error", err)
 	}
@@ -260,23 +263,27 @@ func (c *Client) send(ctx context.Context, params anthropic.MessageNewParams) (*
 	return resp, nil
 }
 
-// structuredText returns the reply's JSON once it is known to match schema.
-func structuredText(resp *anthropic.Message, schema map[string]any) (string, error) {
+// structuredReply returns the reply's JSON once it is known to match schema. It
+// is encoded again on the way out, so an integer written 3.0, which the schema
+// allows, decodes into a Go int.
+func structuredReply(resp *anthropic.Message, schema map[string]any) ([]byte, error) {
 	if resp.StopReason != anthropic.StopReasonEndTurn {
-		return "", fmt.Errorf("incomplete reply (stop_reason %s)", resp.StopReason)
+		return nil, fmt.Errorf("incomplete reply (stop_reason %s)", resp.StopReason)
 	}
 	for _, block := range resp.Content {
 		if block.Type != "text" {
 			continue
 		}
-		text := block.AsText().Text
 		var value any
-		if err := json.Unmarshal([]byte(text), &value); err != nil {
-			return "", fmt.Errorf("reply is not JSON: %w", err)
+		if err := json.Unmarshal([]byte(block.AsText().Text), &value); err != nil {
+			return nil, fmt.Errorf("reply is not JSON: %w", err)
 		}
-		return text, checkSchema(value, schema)
+		if err := checkSchema(value, schema); err != nil {
+			return nil, err
+		}
+		return json.Marshal(value)
 	}
-	return "", fmt.Errorf("no text block in response")
+	return nil, fmt.Errorf("no text block in response")
 }
 
 // checkSchema reports the first place value departs from schema's types,

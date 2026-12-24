@@ -45,6 +45,8 @@ func TestStructuredOutputResendsAnUnusableReplyOnce(t *testing.T) {
 		"missing field twice":  {[]reply{{"end_turn", `{"stance":"agree","points":[]}`}}, 2, "reply.score is missing"},
 		"refused":              {[]reply{{"refusal", ""}}, 1, "refusal"},
 		"max_tokens":           {[]reply{{"max_tokens", `{"stance":`}}, 1, "max_tokens"},
+		"context full":         {[]reply{{"model_context_window_exceeded", `{"stance":`}}, 1, "context window"},
+		"integer as 3.0":       {[]reply{{"end_turn", `{"stance":"agree","score":3.0,"points":[{"text":"a"}]}`}}, 1, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls, billed := 0, 0
