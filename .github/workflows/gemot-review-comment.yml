@@ -12,6 +12,7 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: >
       github.event.issue.pull_request &&
       contains(github.event.comment.body, '/review') &&
@@ -74,7 +75,7 @@ jobs:
             local method="$1" action="$2" params="$3" body reply
             body=$(jq -n --arg m "$method" --arg a "$action" --argjson p "$params" \
               '{jsonrpc: "2.0", id: 1, method: $m, params: ($p + {action: $a})}') || return 1
-            reply=$(curl -sSf "$GEMOT_URL" -X POST \
+            reply=$(curl -sSf --max-time 60 "$GEMOT_URL" -X POST \
               -H "Authorization: Bearer $GEMOT_KEY" \
               -H "Content-Type: application/json" \
               -d "$body") || { echo "::error::$method $action: request failed" >&2; return 1; }
