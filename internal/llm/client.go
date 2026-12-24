@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -147,8 +149,10 @@ func retryDelay(attempt int) time.Duration {
 
 // StructuredOutput sends a prompt and parses the response into the target type,
 // with the schema enforced by the API's structured outputs
-// (output_config.format). Retries on rate limit errors. The API semaphore is
-// released before retry sleeps to avoid starvation.
+// (output_config.format) and checked again here: since Sonnet 5.6 the API can
+// stop with schema_enforcement_failed, a 200 whose text is empty or cut short.
+// The same request can succeed the next time, so it is sent once more. A
+// refusal or a full max_tokens would most likely repeat, so those are not.
 func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, schema map[string]any, target any) error {
 	// Allow per-request model override via context
 	model := c.model
@@ -178,6 +182,31 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 		params.Temperature = anthropic.Float(temp)
 	}
 
+	var err error
+	for try := 1; try <= 2; try++ {
+		var resp *anthropic.Message
+		if resp, err = c.send(ctx, params); err != nil {
+			return err
+		}
+		switch resp.StopReason {
+		case anthropic.StopReasonRefusal:
+			return fmt.Errorf("model declined the request (stop_reason refusal)")
+		case anthropic.StopReasonMaxTokens:
+			return fmt.Errorf("response hit max_tokens before the JSON was complete")
+		}
+		var text string
+		if text, err = structuredText(resp, schema); err == nil {
+			return json.Unmarshal([]byte(text), target)
+		}
+		slog.Warn("LLM reply unusable", "try", try, "max_tries", 2, "error", err)
+	}
+	return fmt.Errorf("no usable structured output after 2 tries: %w", err)
+}
+
+// send makes one structured call and reports its token usage. Retries on rate
+// limit errors. The API semaphore is released before retry sleeps to avoid
+// starvation.
+func (c *Client) send(ctx context.Context, params anthropic.MessageNewParams) (*anthropic.Message, error) {
 	var resp *anthropic.Message
 	var lastErr error
 	var attempts int
@@ -200,7 +229,7 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 			break
 		}
 		if !isRetryable(lastErr) {
-			return fmt.Errorf("API call failed: %w", lastErr)
+			return nil, fmt.Errorf("API call failed: %w", lastErr)
 		}
 		// Retryable error — log and sleep without holding the semaphore
 		slog.Warn("LLM retry", "attempt", attempt+1, "max_retries", maxRetries, "error", lastErr)
@@ -209,12 +238,12 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 	if lastErr != nil {
 		slog.Error("LLM call failed", "retries", maxRetries, "error", lastErr)
-		return fmt.Errorf("API call failed after %d retries: %w", maxRetries, lastErr)
+		return nil, fmt.Errorf("API call failed after %d retries: %w", maxRetries, lastErr)
 	}
 	if attempts > 0 {
 		slog.Info("LLM call succeeded after retries", "retries", attempts)
@@ -228,19 +257,119 @@ func (c *Client) StructuredOutput(ctx context.Context, system, prompt string, sc
 		"input", resp.Usage.InputTokens, "output", resp.Usage.OutputTokens,
 		"cache_read", resp.Usage.CacheReadInputTokens, "cache_write", resp.Usage.CacheCreationInputTokens)
 
-	switch resp.StopReason {
-	case anthropic.StopReasonRefusal:
-		return fmt.Errorf("model declined the request (stop_reason refusal)")
-	case anthropic.StopReasonMaxTokens:
-		return fmt.Errorf("response hit max_tokens before the JSON was complete")
+	return resp, nil
+}
+
+// structuredText returns the reply's JSON once it is known to match schema.
+func structuredText(resp *anthropic.Message, schema map[string]any) (string, error) {
+	if resp.StopReason != anthropic.StopReasonEndTurn {
+		return "", fmt.Errorf("incomplete reply (stop_reason %s)", resp.StopReason)
 	}
 	for _, block := range resp.Content {
-		if block.Type == "text" {
-			return json.Unmarshal([]byte(block.AsText().Text), target)
+		if block.Type != "text" {
+			continue
+		}
+		text := block.AsText().Text
+		var value any
+		if err := json.Unmarshal([]byte(text), &value); err != nil {
+			return "", fmt.Errorf("reply is not JSON: %w", err)
+		}
+		return text, checkSchema(value, schema)
+	}
+	return "", fmt.Errorf("no text block in response")
+}
+
+// checkSchema reports the first place value departs from schema's types,
+// required fields or enums. Bounds are left to the callers, as StrictSchema
+// leaves them. Errors name the field and never its value, which may be a
+// participant's words.
+func checkSchema(value any, schema map[string]any) error {
+	// Callers write schemas with typed slices ([]string, []map[string]any), so
+	// compare against the plain JSON form.
+	buf, err := json.Marshal(schema)
+	if err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	var plain map[string]any
+	if err := json.Unmarshal(buf, &plain); err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	return checkNode(value, plain, "reply")
+}
+
+func checkNode(value any, schema map[string]any, path string) error {
+	switch t := schema["type"].(type) {
+	case string:
+		if !hasType(value, t) {
+			return fmt.Errorf("%s is not of type %s", path, t)
+		}
+	case []any:
+		if !slices.ContainsFunc(t, func(one any) bool { s, _ := one.(string); return hasType(value, s) }) {
+			return fmt.Errorf("%s has none of its allowed types", path)
 		}
 	}
+	if enum, ok := schema["enum"].([]any); ok && !slices.ContainsFunc(enum, func(e any) bool { return reflect.DeepEqual(e, value) }) {
+		return fmt.Errorf("%s is not one of its allowed values", path)
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		required, _ := schema["required"].([]any)
+		for _, k := range required {
+			if name, _ := k.(string); name != "" {
+				if _, ok := v[name]; !ok {
+					return fmt.Errorf("%s.%s is missing", path, name)
+				}
+			}
+		}
+		props, _ := schema["properties"].(map[string]any)
+		for name, sub := range props {
+			field, present := v[name]
+			node, ok := sub.(map[string]any)
+			if !present || !ok {
+				continue
+			}
+			if err := checkNode(field, node, path+"."+name); err != nil {
+				return err
+			}
+		}
+	case []any:
+		items, ok := schema["items"].(map[string]any)
+		if !ok {
+			return nil
+		}
+		for i, item := range v {
+			if err := checkNode(item, items, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
-	return fmt.Errorf("no text block in response")
+func hasType(value any, name string) bool {
+	switch name {
+	case "object":
+		_, ok := value.(map[string]any)
+		return ok
+	case "array":
+		_, ok := value.([]any)
+		return ok
+	case "string":
+		_, ok := value.(string)
+		return ok
+	case "boolean":
+		_, ok := value.(bool)
+		return ok
+	case "number":
+		_, ok := value.(float64)
+		return ok
+	case "integer":
+		f, ok := value.(float64)
+		return ok && f == math.Trunc(f)
+	case "null":
+		return value == nil
+	}
+	return true // a type this checker doesn't know
 }
 
 // unsupportedSchemaKeys are JSON Schema keywords structured outputs rejects.
