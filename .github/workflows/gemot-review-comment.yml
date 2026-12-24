@@ -52,7 +52,9 @@ jobs:
           BASE_REF: ${{ steps.pr.outputs.base }}
         run: |
           git fetch origin "$BASE_REF"
-          DIFF=$(git diff "origin/$BASE_REF"...HEAD | head -c 50000)
+          # Not a pipe: a failed git diff has to stop the step.
+          git diff "origin/$BASE_REF"...HEAD > /tmp/pr-full.diff
+          DIFF=$(head -c 50000 /tmp/pr-full.diff)
           echo "$DIFF" > /tmp/pr-diff.txt
           echo "lines=$(echo "$DIFF" | wc -l)" >> "$GITHUB_OUTPUT"
 
