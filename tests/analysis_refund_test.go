@@ -1,8 +1,12 @@
 package tests
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +109,33 @@ func TestAnalysisRefunds(t *testing.T) {
 				t.Errorf("balance = %d (%v), want %d", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// a2aKeyCall posts one request to /a2a with a customer key and returns the raw body.
+func a2aKeyCall(t *testing.T, svc *deliberation.Service, db *store.DB, credits *payments.CreditStore, bearer, method string, params map[string]any) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limiter := payments.NewRateLimiter(t.Context(), 1000, time.Minute)
+	h := mcp.A2AAuthMiddleware("test-secret", credits, limiter, svc, limiter, false)(mcp.A2AHandler(svc, credits, nil, db, nil))
+	req := httptest.NewRequest("POST", "/a2a", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Body.String()
+}
+
+func TestA2AFailedAnalysisIsRefunded(t *testing.T) {
+	a := &stubAnalyzer{started: make(chan struct{}), err: errors.New("upstream 500")}
+	svc, db, credits, key, id := analysisFixture(t, a)
+	if body := a2aKeyCall(t, svc, db, credits, key, "gemot/analyze", map[string]any{"action": "run", "deliberation_id": id}); !strings.Contains(body, "analysis started") {
+		t.Fatalf("run: %s", body)
+	}
+	waitJobFailed(t, db, id)
+	if got, err := credits.GetBalance(key); err != nil || got != 1000 {
+		t.Errorf("balance = %d (%v), want 1000", got, err)
 	}
 }

@@ -772,7 +772,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
-				RunAnalysisAsync(svc, jobDB, creditStore, deliberationID, str(s, "model"), keyID, creditCost)
+				RunAnalysisAsync(svc, jobDB, creditStore, deliberationID, str(s, "model"), token, creditCost)
 				writeA2AResult(w, req.ID, map[string]string{
 					"status":          "analysis started",
 					"deliberation_id": deliberationID,
@@ -929,7 +929,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
-				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, keyID, creditCost)
+				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, token, creditCost)
 				writeA2AResult(w, req.ID, result)
 
 			case "follow_up":
@@ -958,7 +958,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
-				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, keyID, creditCost)
+				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, token, creditCost)
 				writeA2AResult(w, req.ID, result)
 
 			default:
