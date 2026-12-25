@@ -11,6 +11,7 @@ All notable changes to gemot are documented here.
 - **Cancelling an analysis no longer refunds it**, because its model calls have already run. Failures, timeouts and shutdowns on gemot's side still refund. On `/a2a` that refund used the key ID, which matches no key, so it never arrived; it now does.
 - **`analyze` `update_result` and `cancel` are for the deliberation's creator or an admin**, on both `/mcp` and `/a2a`. Other participants can still `challenge` a result or `dispute_crux`.
 - **`/mcp` checks access to a private deliberation** for `dispute_crux`, `commit`, `delegate`, `invite` and `generate_join_code`, as `/a2a` already did.
+- **Join codes**: `/events` refuses an expired code, and on `/a2a` a code works only for the deliberation it was issued for.
 
 ### Sonnet 5.6 — 2026-12-21
 

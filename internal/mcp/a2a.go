@@ -130,7 +130,11 @@ func A2AAuthMiddleware(
 						code := sandboxCodeFromParams(op, params)
 						if code != "" {
 							jc, _, err := sandboxResolver.LookupJoinCode(ctx, code)
-							if err == nil && jc != nil && time.Now().Before(jc.ExpiresAt) {
+							// A code admits its holder to one deliberation. join
+							// takes the deliberation from the code itself.
+							sameDelib := err == nil && jc != nil &&
+								(action == "join" || str(params, "deliberation_id") == jc.DeliberationID)
+							if sameDelib && time.Now().Before(jc.ExpiresAt) {
 								ip := ClientIP(r)
 								if sandboxLimiter != nil && !sandboxLimiter.Allow("sbx-a2a:"+ip) {
 									writeA2AError(w, nil, -32000, "sandbox rate limit exceeded — slow down or get an API key")

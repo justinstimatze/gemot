@@ -334,3 +334,47 @@ func TestPrivateDeliberationWritesNeedAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestJoinCodeOnlyAdmitsToItsOwnDeliberation(t *testing.T) {
+	_, svc := accessFixture(t)
+	ctx := context.Background()
+	invited, err := svc.CreateDeliberation(ctx, "invited", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := svc.CreateDeliberation(ctx, "other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos, err := svc.SubmitPosition(ctx, other.ID, "bob", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jc, err := svc.GenerateJoinCode(ctx, invited.ID, "participant", time.Hour, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		method string
+		params map[string]any
+		want   bool
+	}{
+		"join":                {"gemot/coordinate", map[string]any{"action": "join", "code": jc.Code, "agent_id": "a"}, true},
+		"submit":              {"gemot/participate", map[string]any{"action": "submit_position", "deliberation_id": invited.ID, "agent_id": "a", "content": "x"}, true},
+		"read":                {"gemot/participate", map[string]any{"action": "get_positions", "deliberation_id": invited.ID}, true},
+		"submit elsewhere":    {"gemot/participate", map[string]any{"action": "submit_position", "deliberation_id": other.ID, "agent_id": "a", "content": "x"}, false},
+		"read elsewhere":      {"gemot/participate", map[string]any{"action": "get_positions", "deliberation_id": other.ID}, false},
+		"vote elsewhere":      {"gemot/participate", map[string]any{"action": "vote", "deliberation_id": other.ID, "agent_id": "a", "position_id": pos.ID, "value": 1}, false},
+		"no deliberation set": {"gemot/participate", map[string]any{"action": "get_positions"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.params["action"] != "join" {
+				tc.params["join_code"] = jc.Code
+			}
+			out := a2aSandboxCall(t, svc, "203.0.113.5:1", tc.method, tc.params)
+			if ok := out["error"] == nil; ok != tc.want {
+				t.Errorf("ok=%v, want %v: %v", ok, tc.want, out)
+			}
+		})
+	}
+}

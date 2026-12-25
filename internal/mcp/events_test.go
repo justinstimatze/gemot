@@ -61,3 +61,35 @@ func TestEventsHandlerAdminSecretOnlyViaHeader(t *testing.T) {
 		}
 	})
 }
+
+func TestEventsHandlerRefusesExpiredJoinCode(t *testing.T) {
+	ctx := context.Background()
+	backend := store.NewMemoryStore()
+	svc := deliberation.NewService(backend, nil)
+	svc.SetEventBus(deliberation.NewEventBus())
+	handler := EventsHandler(svc, nil, "test-admin-secret", payments.NewRateLimiter(ctx, 100, time.Minute))
+	d, err := svc.CreateDeliberation(ctx, "topic", "", deliberation.WithVisibility("private"), deliberation.WithCreatorKey("owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, tc := range map[string]struct {
+		expires time.Duration
+		want    int
+	}{
+		"live":    {time.Hour, http.StatusOK},
+		"expired": {-time.Minute, http.StatusNotFound},
+	} {
+		t.Run(code, func(t *testing.T) {
+			if err := backend.CreateJoinCode(ctx, &deliberation.JoinCode{Code: code, DeliberationID: d.ID, Role: "participant", ExpiresAt: time.Now().Add(tc.expires), MaxUses: 1}); err != nil {
+				t.Fatal(err)
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer cancel()
+			rec := httptest.NewRecorder()
+			handler(rec, httptest.NewRequest(http.MethodGet, "/events?join_code="+code, nil).WithContext(reqCtx))
+			if rec.Code != tc.want {
+				t.Errorf("status = %d, want %d, body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}

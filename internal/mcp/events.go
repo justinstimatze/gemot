@@ -27,9 +27,9 @@ func EventsHandler(svc *deliberation.Service, creditStore *payments.CreditStore,
 
 		// Auth path 1: join_code query param (anonymous, scoped to one deliberation)
 		ctx := r.Context()
-		if jc := r.URL.Query().Get("join_code"); jc != "" {
-			_, d, err := svc.LookupJoinCode(ctx, jc)
-			if err != nil || d == nil {
+		if code := r.URL.Query().Get("join_code"); code != "" {
+			jc, d, err := svc.LookupJoinCode(ctx, code)
+			if err != nil || d == nil || time.Now().After(jc.ExpiresAt) {
 				jsonError(w, http.StatusNotFound, "join_code_not_found", "invalid or expired join code", "request a new join code")
 				return
 			}
