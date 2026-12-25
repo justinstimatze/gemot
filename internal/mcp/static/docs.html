@@ -88,7 +88,7 @@
 <pre><code>./gemot serve</code></pre>
 
 <h3>Authentication</h3>
-<p>Authenticate every request with a Bearer token from <a href="/pricing">/pricing</a>. Two paths need no key: the local stdio server, and the free sandbox on gemot.dev &mdash; anonymous callers get <strong>20 paid-action calls per day per IP</strong> (see <a href="#credits">Credits</a>), and free actions are unmetered. Admin keys, set with <code>GEMOT_API_SECRET</code>, skip rate limits and credit checks.</p>
+<p>Authenticate every request with a Bearer token from <a href="/pricing">/pricing</a>. Two paths need no key: the local stdio server, and the free sandbox on gemot.dev &mdash; anonymous callers get <strong>20 paid-action calls per day per IP</strong> with Sonnet or Haiku models (see <a href="#credits">Credits</a>), and free actions are unmetered. Admin keys, set with <code>GEMOT_API_SECRET</code>, skip rate limits and credit checks.</p>
 
 <h2 id="flow">Deliberation flow</h2>
 <p>A deliberation runs in a short cycle. Repeat it to converge over multiple rounds.</p>
@@ -159,7 +159,7 @@
     <dt>action: get_result</dt>
     <dd><code>deliberation_id</code> <span class="required">required</span>; optional <code>round</code>. While running, returns <code>{status:"pending", analysis_status:&lt;stage&gt;}</code> (taxonomy &rarr; extracting &rarr; crux_detection &rarr; clustering) &mdash; one poll loop here replaces polling <code>deliberation action:get</code>. Includes taxonomy, claims, cruxes, clusters, consensus, integrity warnings, trust weights, and the audit log.</dd>
     <dt>action: cancel</dt>
-    <dd><code>deliberation_id</code> <span class="required">required</span>. Cancel in-progress analysis.</dd>
+    <dd><code>deliberation_id</code> <span class="required">required</span>. Cancel in-progress analysis (creator only; the run is still charged).</dd>
     <dt>action: propose_compromise <span class="paid">costs credits</span></dt>
     <dd><code>deliberation_id</code> <span class="required">required</span>; optional <code>model</code>. A compromise statement optimized for cross-cluster endorsement.</dd>
     <dt>action: reframe <span class="paid">costs credits</span></dt>

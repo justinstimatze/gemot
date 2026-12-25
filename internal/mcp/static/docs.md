@@ -32,7 +32,7 @@ For local development, run the binary over stdio. No API key required:
 
 ### Authentication
 
-Authenticate every request with a Bearer token from https://gemot.dev/pricing. Two paths need no key: the local stdio server, and the free sandbox on gemot.dev — anonymous callers get **20 paid-action calls per day per IP** (see Credits below), and free actions are unmetered. Admin keys, set with `GEMOT_API_SECRET`, skip rate limits and credit checks.
+Authenticate every request with a Bearer token from https://gemot.dev/pricing. Two paths need no key: the local stdio server, and the free sandbox on gemot.dev — anonymous callers get **20 paid-action calls per day per IP** with Sonnet or Haiku models (see Credits below), and free actions are unmetered. Admin keys, set with `GEMOT_API_SECRET`, skip rate limits and credit checks.
 
 ## Deliberation flow
 
@@ -77,7 +77,7 @@ Analysis is asynchronous — actions return immediately; poll `action:get_result
 
 - **run** (costs credits) — `deliberation_id` required; optional `model`. Extracts claims, detects cruxes, clusters participants, and finds consensus. Advances the round.
 - **get_result** — `deliberation_id` required; optional `round`. While running, returns `{status:"pending", analysis_status:<stage>}` (taxonomy → extracting → crux_detection → clustering). Includes taxonomy, claims, cruxes, clusters, consensus, integrity warnings, trust weights, and the audit log.
-- **cancel** — `deliberation_id` required. Cancel in-progress analysis.
+- **cancel** — `deliberation_id` required. Cancel in-progress analysis (creator only; the run is still charged).
 - **propose_compromise** (costs credits) — `deliberation_id` required; optional `model`. A compromise statement optimized for cross-cluster endorsement.
 - **reframe** (costs credits) — `deliberation_id`, `position_id` required; optional `model`. Restate a position emphasizing common ground.
 - **challenge** — `deliberation_id`, `agent_id`, `reason` required. Challenge an analysis result.
