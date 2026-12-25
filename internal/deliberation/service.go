@@ -285,7 +285,7 @@ type Service struct {
 	// Active analysis cancellation: deliberation_id → cancel func.
 	// Used by stuck recovery to kill zombie analysis goroutines.
 	analysisMu     sync.Mutex
-	activeAnalyses map[string]context.CancelFunc
+	activeAnalyses map[string]context.CancelCauseFunc
 
 	// Per-deliberation lock for vote+resolution atomicity.
 	// Prevents concurrent votes from computing conflicting resolutions.
@@ -328,7 +328,7 @@ func NewService(store Store, analyzer Analyzer) *Service {
 	return &Service{
 		store:           store,
 		analyzer:        analyzer,
-		activeAnalyses:  make(map[string]context.CancelFunc),
+		activeAnalyses:  make(map[string]context.CancelCauseFunc),
 		resolutionLocks: make(map[string]*sync.Mutex),
 		bftEngine:       engine,
 		// Principals register keys in the same identity->key registry agents
@@ -1660,10 +1660,10 @@ func (s *Service) Analyze(ctx context.Context, deliberationID string) (*Analysis
 	}
 
 	// Register cancellable analysis context
-	analysisCtx, cancelAnalysis := context.WithCancel(analysisCtx)
+	analysisCtx, cancelAnalysis := context.WithCancelCause(analysisCtx)
 	s.analysisMu.Lock()
 	if prev, ok := s.activeAnalyses[deliberationID]; ok {
-		prev() // cancel the previous one
+		prev(nil) // cancel the previous one
 	}
 	s.activeAnalyses[deliberationID] = cancelAnalysis
 	s.analysisMu.Unlock()
@@ -1671,6 +1671,7 @@ func (s *Service) Analyze(ctx context.Context, deliberationID string) (*Analysis
 		s.analysisMu.Lock()
 		delete(s.activeAnalyses, deliberationID)
 		s.analysisMu.Unlock()
+		cancelAnalysis(nil)
 	}()
 
 	s.emit("analysis_started", deliberationID, "", "")
@@ -1689,6 +1690,9 @@ func (s *Service) Analyze(ctx context.Context, deliberationID string) (*Analysis
 	result, err := s.analyzer.Analyze(analysisCtx, positions, votes, agents)
 	if err != nil {
 		resetStatus()
+		if errors.Is(context.Cause(analysisCtx), ErrAnalysisCancelled) {
+			return nil, ErrAnalysisCancelled
+		}
 		return nil, fmt.Errorf("analysis failed: %w", err)
 	}
 
@@ -2603,7 +2607,7 @@ func (s *Service) DrainAnalyses(maxWait time.Duration) int {
 	remaining := len(s.activeAnalyses)
 	for id, cancel := range s.activeAnalyses {
 		fmt.Fprintf(os.Stderr, "gemot: cancelling analysis %s (drain timeout)\n", id[:8])
-		cancel()
+		cancel(nil)
 		delete(s.activeAnalyses, id)
 	}
 	s.analysisMu.Unlock()
@@ -2622,6 +2626,10 @@ func (s *Service) ResetAnalyzingStatus(ctx context.Context, deliberationID strin
 	}
 }
 
+// ErrAnalysisCancelled is what Analyze returns when CancelAnalysis stopped it,
+// as opposed to a failure, timeout or shutdown on our side.
+var ErrAnalysisCancelled = errors.New("analysis cancelled on request")
+
 // CancelAnalysis resets a deliberation from "analyzing" back to "open".
 // Returns an error if the deliberation is not currently analyzing.
 func (s *Service) CancelAnalysis(ctx context.Context, deliberationID string) error {
@@ -2635,7 +2643,7 @@ func (s *Service) CancelAnalysis(ctx context.Context, deliberationID string) err
 	// Cancel the active analysis goroutine if running
 	s.analysisMu.Lock()
 	if cancel, ok := s.activeAnalyses[deliberationID]; ok {
-		cancel()
+		cancel(ErrAnalysisCancelled)
 		delete(s.activeAnalyses, deliberationID)
 	}
 	s.analysisMu.Unlock()
@@ -2735,7 +2743,7 @@ func (s *Service) RecoverStuck(ctx context.Context) (int, error) {
 	s.analysisMu.Lock()
 	for _, id := range stuck {
 		if cancel, ok := s.activeAnalyses[id]; ok {
-			cancel()
+			cancel(nil)
 			delete(s.activeAnalyses, id)
 		}
 	}

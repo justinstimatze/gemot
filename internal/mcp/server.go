@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -52,7 +53,7 @@ type server struct {
 }
 
 // RunAnalysisAsync starts an analysis in a background goroutine with proper
-// context management, credit refunding on failure, and job tracking.
+// context management, credit refunding on failure (not on cancel), and job tracking.
 // Shared between MCP and A2A handlers to avoid divergent code paths.
 func RunAnalysisAsync(svc *deliberation.Service, db store.Backend, credits *payments.CreditStore, deliberationID, model, apiKey string, creditCost int, opts ...func(context.Context) context.Context) {
 	analyzeCtx, analyzeCancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -96,7 +97,9 @@ func RunAnalysisAsync(svc *deliberation.Service, db store.Backend, credits *paym
 		}()
 		result, err := svc.Analyze(analyzeCtx, deliberationID)
 		if err != nil {
-			if apiKey != "" && creditCost > 0 && credits != nil {
+			// A cancelled run has already used model calls, so it is not refunded.
+			cancelled := errors.Is(err, deliberation.ErrAnalysisCancelled)
+			if !cancelled && apiKey != "" && creditCost > 0 && credits != nil {
 				_, _ = credits.AddCredits(apiKey, creditCost)
 			}
 			if db != nil && jobID != "" {
@@ -847,7 +850,7 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 			return errResult(err)
 		}
 		s.audit(ctx, "analyze:cancel", args.DeliberationID, "")
-		return textResult("analysis cancelled — deliberation is open again"), nil, nil
+		return textResult("analysis cancelled — deliberation is open again. Credits for the cancelled run are not refunded."), nil, nil
 
 	case "propose_compromise":
 		if args.DeliberationID == "" {
