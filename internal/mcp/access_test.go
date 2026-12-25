@@ -295,3 +295,42 @@ func TestOnlyCreatorOrAdminChangesAnalysis(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateDeliberationWritesNeedAccess(t *testing.T) {
+	s, svc := accessFixture(t)
+	d, err := svc.CreateDeliberation(keyCtx("owner"), "topic", "", deliberation.WithVisibility("private"), deliberation.WithCreatorKey("owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]func(context.Context) (*sdkmcp.CallToolResult, any, error){
+		"dispute_crux": func(ctx context.Context) (*sdkmcp.CallToolResult, any, error) {
+			return s.handleAnalyzeTool(ctx, nil, analyzeToolParams{Action: "dispute_crux", DeliberationID: d.ID, AgentID: "a", CruxClaim: "c", Correction: "x"})
+		},
+		"commit": func(ctx context.Context) (*sdkmcp.CallToolResult, any, error) {
+			return s.handleDecide(ctx, nil, decideParams{Action: "commit", DeliberationID: d.ID, AgentID: "a", Statement: "x"})
+		},
+		"delegate": func(ctx context.Context) (*sdkmcp.CallToolResult, any, error) {
+			return s.handleCoordinate(ctx, nil, coordinateParams{Action: "delegate", DeliberationID: d.ID, FromAgent: "a", ToAgent: "b"})
+		},
+		"invite": func(ctx context.Context) (*sdkmcp.CallToolResult, any, error) {
+			return s.handleCoordinate(ctx, nil, coordinateParams{Action: "invite", DeliberationID: d.ID, InvitedBy: "a", InvitedAgent: "b", Reason: "x"})
+		},
+		"generate_join_code": func(ctx context.Context) (*sdkmcp.CallToolResult, any, error) {
+			return s.handleCoordinate(ctx, nil, coordinateParams{Action: "generate_join_code", DeliberationID: d.ID})
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			res, _, err := call(keyCtx("stranger"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := resultText(t, res); !res.IsError || !strings.Contains(text, "access denied") {
+				t.Errorf("stranger was not denied: %s", text)
+			}
+			if res, _, err = call(keyCtx("owner")); err != nil || strings.Contains(resultText(t, res), "access denied") {
+				t.Errorf("owner was denied: %v %s", err, resultText(t, res))
+			}
+		})
+	}
+}

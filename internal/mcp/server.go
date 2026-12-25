@@ -984,6 +984,9 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 		if args.DeliberationID == "" || args.AgentID == "" || args.CruxClaim == "" || args.Correction == "" {
 			return errResult(fmt.Errorf("deliberation_id, agent_id, crux_claim, and correction are required"))
 		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
+		}
 		args.AgentID = scopeAgentID(ctx, args.AgentID)
 		d, err := s.svc.DisputeCrux(ctx, args.DeliberationID, args.AgentID, args.CruxClaim, args.Correction)
 		if err != nil {
@@ -1126,6 +1129,9 @@ func (s *server) handleDecide(ctx context.Context, _ *sdkmcp.CallToolRequest, ar
 		if args.DeliberationID == "" || args.AgentID == "" || args.Statement == "" {
 			return errResult(fmt.Errorf("deliberation_id, agent_id, and statement are required"))
 		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
+		}
 		args.AgentID = scopeAgentID(ctx, args.AgentID)
 		c, err := s.svc.Commit(ctx, args.DeliberationID, args.AgentID, args.Statement, args.Conditional)
 		if err != nil {
@@ -1194,10 +1200,15 @@ func (s *server) handleDecide(ctx context.Context, _ *sdkmcp.CallToolRequest, ar
 }
 
 func (s *server) handleCoordinate(ctx context.Context, _ *sdkmcp.CallToolRequest, args coordinateParams) (*sdkmcp.CallToolResult, any, error) {
+	keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
+
 	switch args.Action {
 	case "delegate":
 		if args.DeliberationID == "" || args.FromAgent == "" || args.ToAgent == "" {
 			return errResult(fmt.Errorf("deliberation_id, from_agent, and to_agent are required"))
+		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
 		}
 		args.FromAgent = scopeAgentID(ctx, args.FromAgent)
 		args.ToAgent = scopeAgentID(ctx, args.ToAgent)
@@ -1212,6 +1223,9 @@ func (s *server) handleCoordinate(ctx context.Context, _ *sdkmcp.CallToolRequest
 		if args.DeliberationID == "" || args.InvitedBy == "" || args.InvitedAgent == "" || args.Reason == "" {
 			return errResult(fmt.Errorf("deliberation_id, invited_by, invited_agent, and reason are required"))
 		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
+		}
 		args.InvitedBy = scopeAgentID(ctx, args.InvitedBy)
 		inv, err := s.svc.InviteAgent(ctx, args.DeliberationID, args.InvitedBy, args.InvitedAgent, args.Role, args.Reason)
 		if err != nil {
@@ -1222,6 +1236,9 @@ func (s *server) handleCoordinate(ctx context.Context, _ *sdkmcp.CallToolRequest
 	case "generate_join_code":
 		if args.DeliberationID == "" {
 			return errResult(fmt.Errorf("deliberation_id is required"))
+		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
 		}
 		ttl := time.Duration(args.TTLMinutes) * time.Minute
 		if ttl <= 0 {
