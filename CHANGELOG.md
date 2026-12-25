@@ -4,6 +4,10 @@ All notable changes to gemot are documented here.
 
 ## Unreleased
 
+### Access control and billing fixes — 2026-12-25
+
+- **Admin is an explicit signal.** Handlers, `CheckAccess`, `CheckParticipant` and the `List*` store methods look for `ContextKeyIsAdmin`; an empty key ID is refused. The admin secret, dev mode (no secret configured) and the stdio transport set it. Unauthenticated callers on `/mcp` and `/a2a` now act under a key ID per client IP (`sbx:<hash>`), so they can use and delete what they create. Their agent IDs change from `alice` to `sbx:<hash>:alice`, and private deliberations created anonymously before this release are reachable only by an admin.
+
 ### Sonnet 5.6 — 2026-12-21
 
 - **Default model is now `claude-sonnet-5-6`**, at the same list price as Sonnet 5.5. `claude-sonnet-5-5` is still accepted per call, and credit prices per analyze are unchanged.

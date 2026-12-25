@@ -177,7 +177,7 @@ func TestSoftDelete(t *testing.T) {
 	}
 
 	// Should NOT appear in list
-	deliberations, err := svc.ListDeliberations(context.Background(), 0, 0, "")
+	deliberations, err := svc.ListDeliberations(adminCtx(), 0, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,5 +393,37 @@ func TestDelegationCap(t *testing.T) {
 	_, err = svc.Delegate(context.Background(), d.ID, "a4", "other_target", "")
 	if err != nil {
 		t.Fatalf("delegation to different target should succeed: %v", err)
+	}
+}
+
+// Listing without a caller identity is refused by both backends, rather than
+// returning every private deliberation.
+func TestListRefusesMissingIdentity(t *testing.T) {
+	ctx := context.Background()
+	_, repo := newTestService(t)
+	for name, backend := range map[string]deliberation.Store{"postgres": repo, "memory": store.NewMemoryStore()} {
+		t.Run(name, func(t *testing.T) {
+			svc := deliberation.NewService(backend, nil)
+			d, err := svc.CreateDeliberation(ctx, "private topic", "", deliberation.WithVisibility("private"),
+				deliberation.WithCreatorKey("owner"), deliberation.WithGroupID("no-identity"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.SubmitPosition(ctx, d.ID, "no-identity-agent", "x"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := backend.ListDeliberations(ctx, 1000, 0, ""); err == nil {
+				t.Error("ListDeliberations accepted an empty key ID")
+			}
+			if _, err := backend.ListByGroup(ctx, "no-identity", 100, 0, ""); err == nil {
+				t.Error("ListByGroup accepted an empty key ID")
+			}
+			if _, err := backend.ListByAgent(ctx, "no-identity-agent", 100, 0, ""); err == nil {
+				t.Error("ListByAgent accepted an empty key ID")
+			}
+			if got, err := backend.ListByGroup(adminCtx(), "no-identity", 100, 0, ""); err != nil || len(got) == 0 {
+				t.Errorf("admin ListByGroup = %d results, %v", len(got), err)
+			}
+		})
 	}
 }

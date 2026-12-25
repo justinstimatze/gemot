@@ -136,19 +136,12 @@ func A2AAuthMiddleware(
 									writeA2AError(w, nil, -32000, "sandbox rate limit exceeded — slow down or get an API key")
 									return
 								}
-								// Set a distinct keyID so downstream
-								// CheckAccess runs the visibility check
-								// instead of treating the caller as
-								// admin (empty keyID). Format is
-								// "sbx:<first-8-chars-of-code>" so logs
-								// remain legible and the value is stable
-								// across a sandbox session.
-								codeBucket := code
-								if len(codeBucket) > 8 {
-									codeBucket = codeBucket[:8]
-								}
+								// Same per-IP identity /mcp gives sandbox
+								// callers. It is not derived from the join
+								// code: everyone invited shares that, so
+								// they could act as each other.
 								ctx = context.WithValue(ctx, payments.ContextKeySandbox{}, true)
-								ctx = context.WithValue(ctx, payments.ContextKeyKeyID{}, "sbx:"+codeBucket)
+								ctx = context.WithValue(ctx, payments.ContextKeyKeyID{}, payments.SandboxKeyID(apiSecret, ip))
 								next.ServeHTTP(w, r.WithContext(ctx))
 								return
 							}
@@ -305,7 +298,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 		// Helper to scope agent IDs. Colons stripped to prevent namespace impersonation.
 		scope := func(agentID string) string {
 			agentID = strings.ReplaceAll(agentID, ":", "_")
-			if keyID == "" || agentID == "" {
+			if isAdmin || agentID == "" {
 				return agentID
 			}
 			return keyID + ":" + agentID
@@ -408,7 +401,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 				if v, ok := s["offset"].(float64); ok {
 					pgOffset = int(v)
 				}
-				delibs, err := CoreListByGroup(ctx, svc, str(s, "group_id"), keyID, isAdmin, pgLimit, pgOffset)
+				delibs, err := CoreListByGroup(ctx, svc, str(s, "group_id"), keyID, pgLimit, pgOffset)
 				if err != nil {
 					writeA2AError(w, req.ID, -32000, sanitizeError(err))
 					return
@@ -423,7 +416,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 				if v, ok := s["offset"].(float64); ok {
 					pgOffset = int(v)
 				}
-				delibs, err := CoreListByAgent(ctx, svc, str(s, "agent_id"), keyID, isAdmin, pgLimit, pgOffset)
+				delibs, err := CoreListByAgent(ctx, svc, str(s, "agent_id"), keyID, pgLimit, pgOffset)
 				if err != nil {
 					writeA2AError(w, req.ID, -32000, sanitizeError(err))
 					return
@@ -517,7 +510,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32603, sanitizeError(err))
 					return
 				}
-				delibs, err := CoreListByGroup(ctx, svc, groupID, keyID, isAdmin, 0, 0)
+				delibs, err := CoreListByGroup(ctx, svc, groupID, keyID, 0, 0)
 				if err != nil {
 					writeA2AError(w, req.ID, -32603, sanitizeError(err))
 					return

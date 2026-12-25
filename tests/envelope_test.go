@@ -39,6 +39,10 @@ func newEnvelopeRequest(t *testing.T, method, path string, body []byte, agentID,
 	return r
 }
 
+// asAdmin gives the request the local-mode identity, whose agent IDs are not
+// scoped to a key.
+func asAdmin(r *http.Request) *http.Request { return r.WithContext(adminCtx()) }
+
 func TestEnvelopeMiddleware_OffPassesThrough(t *testing.T) {
 	svc, _ := newTestService(t)
 	called := false
@@ -118,7 +122,7 @@ func TestEnvelopeMiddleware_AcceptsValidSignature(t *testing.T) {
 	h := mw(inner)
 
 	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "nonce-1", ts, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "nonce-1", ts, sigB64)))
 
 	if !called || rw.Code != 200 {
 		t.Fatalf("valid envelope should pass, code=%d called=%v body=%q", rw.Code, called, rw.Body.String())
@@ -150,7 +154,7 @@ func TestEnvelopeMiddleware_RejectsBadSignature(t *testing.T) {
 
 	rw := httptest.NewRecorder()
 	tampered := []byte(`{"jsonrpc":"2.0","extra":1}`)
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", tampered, "alice", "n1", ts, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", tampered, "alice", "n1", ts, sigB64)))
 
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("tampered body must 401, got %d", rw.Code)
@@ -181,14 +185,14 @@ func TestEnvelopeMiddleware_RejectsReplay(t *testing.T) {
 
 	// First request passes.
 	rw1 := httptest.NewRecorder()
-	h.ServeHTTP(rw1, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "nonce-replay", ts, sigB64))
+	h.ServeHTTP(rw1, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "nonce-replay", ts, sigB64)))
 	if rw1.Code != 200 {
 		t.Fatalf("first valid request must pass: %d %s", rw1.Code, rw1.Body.String())
 	}
 
 	// Replaying the exact same signed request must fail with 401 (nonce seen).
 	rw2 := httptest.NewRecorder()
-	h.ServeHTTP(rw2, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "nonce-replay", ts, sigB64))
+	h.ServeHTTP(rw2, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "nonce-replay", ts, sigB64)))
 	if rw2.Code != http.StatusUnauthorized {
 		t.Fatalf("replay must 401, got %d", rw2.Code)
 	}
@@ -216,7 +220,7 @@ func TestEnvelopeMiddleware_RejectsStaleTimestamp(t *testing.T) {
 	}))
 
 	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "n-stale", staleTs, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "n-stale", staleTs, sigB64)))
 
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("stale timestamp must 401, got %d", rw.Code)
@@ -237,7 +241,7 @@ func TestEnvelopeMiddleware_RejectsMissingKey(t *testing.T) {
 	}))
 
 	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "ghost", "n", ts, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "ghost", "n", ts, sigB64)))
 
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("unregistered key must 401, got %d", rw.Code)
@@ -262,7 +266,7 @@ func TestEnvelopeMiddleware_AdvisoryValidPasses(t *testing.T) {
 	h := mcp.EnvelopeMiddleware(svc, auth.NewMemoryNonceCache(0, 0), mcp.EnvelopeAdvisory, 0)(inner)
 
 	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "n-adv", ts, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "n-adv", ts, sigB64)))
 
 	if !called || rw.Code != 200 {
 		t.Fatalf("advisory+valid must pass through, code=%d", rw.Code)
@@ -291,7 +295,7 @@ func TestEnvelopeMiddleware_AdvisoryInvalidRejects(t *testing.T) {
 	)
 
 	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", []byte(`{"x":2}`), "alice", "n-adv-bad", ts, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", []byte(`{"x":2}`), "alice", "n-adv-bad", ts, sigB64)))
 
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("advisory+invalid must 401, got %d", rw.Code)
@@ -334,7 +338,7 @@ func TestEnvelopeMiddleware_BodyTooLargeRejected(t *testing.T) {
 	)
 
 	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "n-big", ts, sigB64))
+	h.ServeHTTP(rw, asAdmin(newEnvelopeRequest(t, http.MethodPost, "/mcp", bodyBytes, "alice", "n-big", ts, sigB64)))
 
 	if rw.Code != http.StatusUnauthorized {
 		t.Fatalf("body > maxBody must 401, got %d", rw.Code)

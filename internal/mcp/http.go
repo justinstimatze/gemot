@@ -664,14 +664,16 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		}
 		// Extract token for access control (used later even without auth)
 		token := payments.BearerToken(r.Header.Get("Authorization"))
-		// Auth check: skip in dev mode (no apiSecret), require valid token otherwise
-		if apiSecret != "" {
-			validAdmin := payments.IsAdminToken(token, apiSecret)
+		// Auth check: every caller is admin in dev mode (no apiSecret), require valid token otherwise
+		accessCtx := r.Context()
+		if payments.IsAdminToken(token, apiSecret) {
+			accessCtx = deliberation.WithAdmin(accessCtx)
+		} else {
 			validKey := false
-			if !validAdmin && creditStore != nil && token != "" {
+			if creditStore != nil && token != "" {
 				validKey, _ = creditStore.KeyActive(token)
 			}
-			if !validAdmin && !validKey {
+			if !validKey {
 				jsonError(w, http.StatusUnauthorized, "missing_api_key", "provide API key as Bearer token", "add an Authorization: Bearer gmt_<key> header")
 				return
 			}
@@ -693,7 +695,7 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		if strings.HasPrefix(token, "gmt_") {
 			exportKeyID = payments.KeyID(token)
 		}
-		if err := svc.CheckAccess(r.Context(), deliberationID, exportKeyID); err != nil {
+		if err := svc.CheckAccess(accessCtx, deliberationID, exportKeyID); err != nil {
 			jsonError(w, http.StatusForbidden, "access_denied", "access denied", "this deliberation is private; use a key on its ACL")
 			return
 		}

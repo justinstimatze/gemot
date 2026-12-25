@@ -96,11 +96,14 @@ func normalizePagination(limit, offset int) (int, int) {
 }
 
 func (s *DB) ListDeliberations(ctx context.Context, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
 	limit, offset = normalizePagination(limit, offset)
-	// keyID="" means admin — show everything. Otherwise filter out private deliberations not owned by caller.
+	// Admin sees everything. Otherwise filter out private deliberations not owned by caller.
 	query := `SELECT ` + deliberationColumns + ` FROM deliberations WHERE status != 'deleted'`
 	var args []any
-	if keyID != "" {
+	if !deliberation.IsAdmin(ctx) {
 		// A private deliberation still shows up here if the caller was
 		// granted ACL access (not just as creator) -- matches CheckAccess's
 		// own private-visibility branch exactly, so "can see it" and "shows
@@ -121,10 +124,13 @@ func (s *DB) ListDeliberations(ctx context.Context, limit, offset int, keyID str
 
 // ListByGroup returns deliberations in a group, ordered by creation time.
 func (s *DB) ListByGroup(ctx context.Context, groupID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
 	limit, offset = normalizePagination(limit, offset)
 	query := `SELECT ` + deliberationColumns + ` FROM deliberations WHERE group_id = $1 AND status != 'deleted'`
 	var args []any
-	if keyID != "" {
+	if !deliberation.IsAdmin(ctx) {
 		// See ListDeliberations: ACL-granted access must show up here too,
 		// not just creator ownership.
 		query += ` AND (visibility != 'private' OR creator_key = $4 OR EXISTS (SELECT 1 FROM deliberation_acl WHERE deliberation_id = deliberations.id AND key_id = $4))`
@@ -143,11 +149,14 @@ func (s *DB) ListByGroup(ctx context.Context, groupID string, limit, offset int,
 
 // ListByAgent returns deliberations where an agent has submitted positions.
 func (s *DB) ListByAgent(ctx context.Context, agentID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
 	limit, offset = normalizePagination(limit, offset)
 	const cols = `d.id, d.topic, d.description, d.round_number, d.status, COALESCE(d.sub_status, ''), COALESCE(d.type, ''), COALESCE(d.visibility, 'open'), COALESCE(d.creator_key, ''), COALESCE(d.max_participants, 0), COALESCE(d.template, ''), COALESCE(d.rules, '{}'), COALESCE(d.group_id, ''), COALESCE(d.resolution_json, ''), COALESCE(d.signature_policy, 'none'), COALESCE(d.principal_policy, 'none'), d.deadline_at, d.created_at`
 	query := `SELECT DISTINCT ` + cols + ` FROM deliberations d JOIN positions p ON d.id = p.deliberation_id WHERE p.agent_id = $1 AND d.status != 'deleted'`
 	var args []any
-	if keyID != "" {
+	if !deliberation.IsAdmin(ctx) {
 		// See ListDeliberations: ACL-granted access must show up here too,
 		// not just creator ownership.
 		query += ` AND (d.visibility != 'private' OR d.creator_key = $4 OR EXISTS (SELECT 1 FROM deliberation_acl WHERE deliberation_id = d.id AND key_id = $4))`

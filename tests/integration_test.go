@@ -176,7 +176,7 @@ func TestFullDeliberationLoop(t *testing.T) {
 	}
 
 	// Step 7: List deliberations
-	list, err := svc.ListDeliberations(context.Background(), 0, 0, "")
+	list, err := svc.ListDeliberations(adminCtx(), 0, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

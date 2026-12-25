@@ -2304,8 +2304,8 @@ func (s *Service) GetCommitmentByID(ctx context.Context, commitmentID string) (*
 // Both enforce standing themselves rather than trusting the transport to
 // have done it: these are the two writes that move an agent's reputation on
 // someone else's say-so, so the check belongs where it cannot be bypassed
-// by a future caller. keyID is the authenticated key, or "" for admin and
-// dev mode, matching CheckAccess.
+// by a future caller. keyID is the authenticated key; admin and dev mode
+// are recognized from the context, matching CheckAccess.
 func (s *Service) FulfillCommitment(ctx context.Context, commitmentID, verifiedBy, keyID string) error {
 	c, err := s.store.GetCommitmentByID(ctx, commitmentID)
 	if err != nil {
@@ -2435,10 +2435,14 @@ func (s *Service) LookupJoinCode(ctx context.Context, code string) (*JoinCode, *
 }
 
 // CheckAccess verifies that the given key_id has access to the deliberation.
-// Returns nil if access is allowed, error if denied.
+// Returns nil if access is allowed, error if denied. Admin access comes only
+// from the context (see IsAdmin); an empty keyID is denied.
 func (s *Service) CheckAccess(ctx context.Context, deliberationID, keyID string) error {
-	if keyID == "" {
-		return nil // admin or dev mode
+	if IsAdmin(ctx) {
+		return nil
+	}
+	if err := RequireCaller(ctx, keyID); err != nil {
+		return err
 	}
 	d, err := s.store.GetDeliberation(ctx, deliberationID)
 	if err != nil {
@@ -2470,10 +2474,13 @@ func (s *Service) CheckAccess(ctx context.Context, deliberationID, keyID string)
 // "<keyID>:<name>" (see scopeAgentID), so key ownership is what a
 // participation check can actually assert.
 //
-// An empty keyID is admin or dev mode and passes, matching CheckAccess.
+// Admin callers pass and an empty keyID is denied, matching CheckAccess.
 func (s *Service) CheckParticipant(ctx context.Context, deliberationID, keyID string) error {
-	if keyID == "" {
+	if IsAdmin(ctx) {
 		return nil
+	}
+	if err := RequireCaller(ctx, keyID); err != nil {
+		return err
 	}
 	prefix := keyID + ":"
 	positions, err := s.store.GetPositions(ctx, deliberationID, nil)

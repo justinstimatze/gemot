@@ -12,6 +12,14 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// sandboxCtx is the context the HTTP middleware gives an unauthenticated
+// caller from ip.
+func sandboxCtx(ip string) context.Context {
+	ctx := context.WithValue(context.Background(), payments.ContextKeySandbox{}, true)
+	ctx = context.WithValue(ctx, payments.ContextKeyClientIP{}, ip)
+	return context.WithValue(ctx, payments.ContextKeyKeyID{}, "sbx:"+ip)
+}
+
 // TestHandleAnalyzeToolExpertPanelRefundsSandboxQuotaOnFailure is the
 // regression test for the code-review finding that a sandbox (unauthenticated)
 // caller's daily quota slot was permanently consumed by gateSandbox even
@@ -28,7 +36,7 @@ func TestHandleAnalyzeToolExpertPanelRefundsSandboxQuotaOnFailure(t *testing.T) 
 	backend := store.NewMemoryStore()
 	svc := deliberation.NewService(backend, nil)
 	s := &server{svc: svc, sandboxQuota: payments.NewSandboxQuota(1, time.Hour)}
-	ctx := context.WithValue(context.Background(), payments.ContextKeyClientIP{}, "203.0.113.5")
+	ctx := sandboxCtx("203.0.113.5")
 
 	callWithBogusSourceType := func() string {
 		t.Helper()
@@ -78,7 +86,7 @@ func TestHandleAnalyzeToolReframeIsGatedForSandboxCallers(t *testing.T) {
 	svc := deliberation.NewService(backend, nil)
 	svc.SetReframer(fakeReframer{})
 	s := &server{svc: svc, sandboxQuota: payments.NewSandboxQuota(1, time.Hour)}
-	ctx := context.WithValue(context.Background(), payments.ContextKeyClientIP{}, "203.0.113.9")
+	ctx := sandboxCtx("203.0.113.9")
 
 	d, err := svc.CreateDeliberation(ctx, "reframe gate test", "")
 	if err != nil {
@@ -135,7 +143,7 @@ func TestHandleAnalyzeToolReframeValidatesBeforeChargingSandboxQuota(t *testing.
 	svc := deliberation.NewService(backend, nil)
 	svc.SetReframer(fakeReframer{})
 	s := &server{svc: svc, sandboxQuota: payments.NewSandboxQuota(1, time.Hour)}
-	ctx := context.WithValue(context.Background(), payments.ContextKeyClientIP{}, "203.0.113.20")
+	ctx := sandboxCtx("203.0.113.20")
 
 	d, err := svc.CreateDeliberation(ctx, "reframe order test", "")
 	if err != nil {

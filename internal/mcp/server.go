@@ -218,9 +218,13 @@ func newServer(s *server) *sdkmcp.Server {
 
 // Run starts the MCP server over stdio (for local agent use).
 func Run(ctx context.Context, svc *deliberation.Service) error {
+	return runLocal(ctx, svc, &sdkmcp.StdioTransport{})
+}
+
+// runLocal serves one local, trusted process, so every call is admin.
+func runLocal(ctx context.Context, svc *deliberation.Service, transport sdkmcp.Transport) error {
 	s := &server{svc: svc, shutdown: ctx}
-	srv := newServer(s)
-	return srv.Run(ctx, &sdkmcp.StdioTransport{})
+	return newServer(s).Run(deliberation.WithAdmin(ctx), transport)
 }
 
 // --- Grouped parameter types ---
@@ -422,14 +426,14 @@ func (s *server) handleDeliberation(ctx context.Context, _ *sdkmcp.CallToolReque
 		return jsonResult(deliberations)
 
 	case "list_by_group":
-		delibs, err := CoreListByGroup(ctx, s.svc, args.GroupID, keyID, isAdmin, args.Limit, args.Offset)
+		delibs, err := CoreListByGroup(ctx, s.svc, args.GroupID, keyID, args.Limit, args.Offset)
 		if err != nil {
 			return errResult(err)
 		}
 		return jsonResult(delibs)
 
 	case "list_by_agent":
-		delibs, err := CoreListByAgent(ctx, s.svc, args.AgentID, keyID, isAdmin, args.Limit, args.Offset)
+		delibs, err := CoreListByAgent(ctx, s.svc, args.AgentID, keyID, args.Limit, args.Offset)
 		if err != nil {
 			return errResult(err)
 		}
@@ -1365,14 +1369,14 @@ func coerceVoteValue(v any) (int, error) {
 // --- Helpers ---
 
 // scopeAgentID prefixes an agent ID with the caller's key namespace.
-// Admin callers (no key_id) pass through unscoped.
+// Admin callers pass through unscoped.
 // Colons are stripped from agentID to prevent impersonation of other key namespaces.
 func scopeAgentID(ctx context.Context, agentID string) string {
 	agentID = strings.ReplaceAll(agentID, ":", "_")
-	keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
-	if keyID == "" {
-		return agentID // admin or dev mode — no scoping
+	if deliberation.IsAdmin(ctx) {
+		return agentID // admin, dev mode or stdio — no scoping
 	}
+	keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
 	return keyID + ":" + agentID
 }
 

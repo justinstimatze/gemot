@@ -259,16 +259,17 @@ func (m *MemoryStore) listSorted(pred func(*deliberation.Deliberation) bool, lim
 	return out
 }
 
-func (m *MemoryStore) ListDeliberations(_ context.Context, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+func (m *MemoryStore) ListDeliberations(ctx context.Context, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
+	admin := deliberation.IsAdmin(ctx)
 	pred := func(d *deliberation.Deliberation) bool {
 		// Mirror the Postgres adapter's visibility model: open delibs are
 		// listable; private/link delibs are listable only by their creator
 		// or someone in the ACL.
-		if d.Visibility == "open" || d.Visibility == "" {
+		if admin || d.Visibility == "open" || d.Visibility == "" {
 			return true
-		}
-		if keyID == "" {
-			return false
 		}
 		if d.CreatorKey == keyID {
 			return true
@@ -281,15 +282,19 @@ func (m *MemoryStore) ListDeliberations(_ context.Context, limit, offset int, ke
 	return m.listSorted(pred, limit, offset), nil
 }
 
-func (m *MemoryStore) ListByGroup(_ context.Context, groupID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+func (m *MemoryStore) ListByGroup(ctx context.Context, groupID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
+	admin := deliberation.IsAdmin(ctx)
 	pred := func(d *deliberation.Deliberation) bool {
 		if d.GroupID != groupID {
 			return false
 		}
-		if d.Visibility == "open" || d.Visibility == "" {
+		if admin || d.Visibility == "open" || d.Visibility == "" {
 			return true
 		}
-		if keyID != "" && (d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID])) {
+		if d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID]) {
 			return true
 		}
 		return false
@@ -297,7 +302,11 @@ func (m *MemoryStore) ListByGroup(_ context.Context, groupID string, limit, offs
 	return m.listSorted(pred, limit, offset), nil
 }
 
-func (m *MemoryStore) ListByAgent(_ context.Context, agentID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+func (m *MemoryStore) ListByAgent(ctx context.Context, agentID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
+	admin := deliberation.IsAdmin(ctx)
 	// "Deliberations involving this agent" = ones where the agent has
 	// submitted at least one position. Private delibs still gated by keyID.
 	m.mu.RLock()
@@ -312,10 +321,10 @@ func (m *MemoryStore) ListByAgent(_ context.Context, agentID string, limit, offs
 		if !involves[d.ID] {
 			return false
 		}
-		if d.Visibility == "open" || d.Visibility == "" {
+		if admin || d.Visibility == "open" || d.Visibility == "" {
 			return true
 		}
-		if keyID != "" && (d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID])) {
+		if d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID]) {
 			return true
 		}
 		return false

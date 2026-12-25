@@ -37,12 +37,14 @@ func EventsHandler(svc *deliberation.Service, creditStore *payments.CreditStore,
 			preScopedAuth = true
 		} else if st := r.URL.Query().Get("share_token"); st != "" {
 			// Auth path 2: share_token query param (anonymous, scoped to a group of deliberations)
+			// An admin issued the token for this whole group, private
+			// deliberations included, so the listing below runs as admin.
 			groupID, err := svc.LookupShareToken(ctx, st)
 			if err != nil || groupID == "" {
 				jsonError(w, http.StatusNotFound, "share_token_not_found", "invalid or expired share token", "")
 				return
 			}
-			delibs, err := svc.ListByGroup(ctx, groupID, 500, 0, "")
+			delibs, err := svc.ListByGroup(deliberation.WithAdmin(ctx), groupID, 500, 0, "")
 			if err != nil || len(delibs) == 0 {
 				jsonError(w, http.StatusNotFound, "group_not_found", "group not found", "")
 				return
