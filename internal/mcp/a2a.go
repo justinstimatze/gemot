@@ -825,7 +825,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 
 			case "update_result":
 				deliberationID := str(s, "deliberation_id")
-				if err := checkAccess(deliberationID); err != nil {
+				if err := svc.CheckOwner(ctx, deliberationID, keyID); err != nil {
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}

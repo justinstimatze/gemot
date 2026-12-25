@@ -2473,6 +2473,22 @@ func (s *Service) CheckAccess(ctx context.Context, deliberationID, keyID string)
 	return nil
 }
 
+// CheckOwner verifies that keyID created the deliberation, or that the caller
+// is admin. For actions that change what every participant sees.
+func (s *Service) CheckOwner(ctx context.Context, deliberationID, keyID string) error {
+	if err := s.CheckAccess(ctx, deliberationID, keyID); err != nil || IsAdmin(ctx) {
+		return err
+	}
+	d, err := s.store.GetDeliberation(ctx, deliberationID)
+	if err != nil {
+		return fmt.Errorf("deliberation not found: %w", err)
+	}
+	if d.CreatorKey != keyID {
+		return fmt.Errorf("access denied: only the deliberation creator or admin can do this")
+	}
+	return nil
+}
+
 // CheckParticipant reports whether keyID belongs to an agent that has taken
 // part in the given deliberation. Authenticated agent IDs are scoped as
 // "<keyID>:<name>" (see scopeAgentID), so key ownership is what a

@@ -171,7 +171,7 @@ func newServer(s *server) *sdkmcp.Server {
 		Description: `Analyze disagreements and find common ground. Actions:
 - run: Trigger analysis — extracts cruxes, clusters, consensus (deliberation_id; optional: model)
 - get_result: Get analysis result (deliberation_id; optional: round). While the analysis is running, returns {status:"pending", analysis_status: <stage>} with the current pipeline stage (taxonomy / extracting / crux_detection / clustering) so a single poll loop on this tool replaces calling deliberation action:get for progress.
-- cancel: Cancel in-progress analysis (deliberation_id)
+- cancel: Cancel in-progress analysis (deliberation_id; creator only)
 - propose_compromise: Generate a compromise statement (deliberation_id; optional: model)
 - reframe: Restate a position emphasizing common ground (deliberation_id, position_id; optional: model)
 - challenge: Challenge an analysis result (deliberation_id, agent_id, reason)
@@ -830,7 +830,7 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 		if args.ResultJSON == "" {
 			return errResult(fmt.Errorf("result_json is required"))
 		}
-		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+		if err := s.svc.CheckOwner(ctx, args.DeliberationID, keyID); err != nil {
 			return errResult(err)
 		}
 		var updated deliberation.AnalysisResult

@@ -221,3 +221,77 @@ func TestA2ASandboxIdentityIsNotSharedThroughTheJoinCode(t *testing.T) {
 		t.Errorf("two addresses both act as %q", a)
 	}
 }
+
+func analyzeCall(t *testing.T, s *server, ctx context.Context, args analyzeToolParams) (string, bool) {
+	t.Helper()
+	res, _, err := s.handleAnalyzeTool(ctx, nil, args)
+	if err != nil {
+		return err.Error(), false
+	}
+	return resultText(t, res), !res.IsError
+}
+
+// a2aCallAs calls the /a2a handler with ctx's identity, as the auth middleware
+// would pass it on, and reports whether the call succeeded.
+func a2aCallAs(t *testing.T, svc *deliberation.Service, ctx context.Context, method string, params map[string]any) (string, bool) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/a2a", bytes.NewReader(body)).WithContext(ctx)
+	A2AHandler(svc, nil, nil, nil, nil)(rec, req)
+	var out struct {
+		Error any `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%v in %s", err, rec.Body.String())
+	}
+	return rec.Body.String(), out.Error == nil
+}
+
+func TestOnlyCreatorOrAdminChangesAnalysis(t *testing.T) {
+	admin := context.WithValue(context.Background(), payments.ContextKeyIsAdmin{}, true)
+	for _, visibility := range []string{"open", "link", "private"} {
+		for name, caller := range map[string]struct {
+			ctx  context.Context
+			want bool
+		}{
+			"creator":     {keyCtx("owner"), true},
+			"admin":       {admin, true},
+			"participant": {keyCtx("participant"), false},
+			"stranger":    {keyCtx("stranger"), false},
+		} {
+			t.Run(visibility+"/"+name, func(t *testing.T) {
+				s, svc := accessFixture(t)
+				d, err := svc.CreateDeliberation(admin, "topic", "", deliberation.WithVisibility(visibility), deliberation.WithCreatorKey("owner"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.db.AddToACL(admin, d.ID, "participant"); err != nil {
+					t.Fatal(err)
+				}
+				round := 1
+				if text, ok := analyzeCall(t, s, caller.ctx, analyzeToolParams{Action: "update_result", DeliberationID: d.ID, Round: &round, ResultJSON: "{}"}); ok != caller.want {
+					t.Errorf("mcp update_result ok=%v, want %v: %s", ok, caller.want, text)
+				}
+				if text, ok := a2aCallAs(t, svc, caller.ctx, "gemot/analyze", map[string]any{"action": "update_result", "deliberation_id": d.ID, "round": 1, "result_json": "{}"}); ok != caller.want {
+					t.Errorf("a2a update_result ok=%v, want %v: %s", ok, caller.want, text)
+				}
+				if err := s.db.UpdateDeliberationStatus(admin, d.ID, "analyzing"); err != nil {
+					t.Fatal(err)
+				}
+				if text, ok := analyzeCall(t, s, caller.ctx, analyzeToolParams{Action: "cancel", DeliberationID: d.ID}); ok != caller.want {
+					t.Errorf("mcp cancel ok=%v, want %v: %s", ok, caller.want, text)
+				}
+				if err := s.db.UpdateDeliberationStatus(admin, d.ID, "analyzing"); err != nil {
+					t.Fatal(err)
+				}
+				if text, ok := a2aCallAs(t, svc, caller.ctx, "gemot/analyze", map[string]any{"action": "cancel", "deliberation_id": d.ID}); ok != caller.want {
+					t.Errorf("a2a cancel ok=%v, want %v: %s", ok, caller.want, text)
+				}
+			})
+		}
+	}
+}

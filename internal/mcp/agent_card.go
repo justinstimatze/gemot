@@ -77,7 +77,7 @@ func AgentCard() map[string]any {
 				"description": "run a two-engine analysis pipeline: LLM text analysis (taxonomy, claims, cruxes) plus " +
 					"vote-matrix PCA + clustering. Returns cruxes, topic summaries, opinion clusters, bridging statements, " +
 					"consensus. Async — poll get_result for progress; cancel to stop in-flight runs; update_result lets " +
-					"agents annotate completed runs. expert_panel routes a focused question to a curated set of model " +
+					"the creator annotate completed runs. expert_panel routes a focused question to a curated set of model " +
 					"perspectives. follow_up generates targeted next-round questions for under-explored cruxes.",
 				"tags": []string{"analysis", "crux", "consensus", "clustering", "pca", "expert-panel"},
 			},

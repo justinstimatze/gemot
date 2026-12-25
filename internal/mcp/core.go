@@ -345,12 +345,12 @@ func CoreAgentReputation(ctx context.Context, svc *deliberation.Service, agentID
 	return svc.AgentReputation(ctx, agentID, groupID)
 }
 
-// CoreCancelAnalysis cancels an in-progress analysis after access check.
+// CoreCancelAnalysis cancels an in-progress analysis, for the creator or admin.
 func CoreCancelAnalysis(ctx context.Context, svc *deliberation.Service, deliberationID, keyID string) error {
 	if deliberationID == "" {
 		return fmt.Errorf("deliberation_id is required")
 	}
-	if err := svc.CheckAccess(ctx, deliberationID, keyID); err != nil {
+	if err := svc.CheckOwner(ctx, deliberationID, keyID); err != nil {
 		return err
 	}
 	return svc.CancelAnalysis(ctx, deliberationID)

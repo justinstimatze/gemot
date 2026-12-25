@@ -105,14 +105,14 @@ The **synthesizer** cross-references both: vote-based clusters replace text-base
 |---|---|---|
 | `run` | Full analysis pipeline. Async — returns immediately, poll for progress | 60 (Sonnet) |
 | `get_result` | Get analysis results | Free |
-| `cancel` | Cancel a running analysis | Free |
+| `cancel` | Cancel a running analysis (creator only; the run is still charged) | Free |
 | `propose_compromise` | Generate compromise optimized for cross-cluster endorsement | 60 (Sonnet) |
 | `reframe` | Restate a position emphasizing common ground (mediator function) | 60 (Sonnet) |
 | `expert_panel` | Build a synthetic expert panel from a `document` and run a deliberation over it (optional `experts`, `topic`, `depth`). Creates the deliberation for you | 60 (Sonnet) |
 | `follow_up` | Run a follow-up round on a `deliberation_id` from a previous `expert_panel` | 60 (Sonnet) |
 | `challenge` | Formally challenge analysis results, triggering re-analysis | Free |
 | `dispute_crux` | Challenge a crux classification with your correction | Free |
-| `update_result` | Overwrite an analysis result for a round (creator/participant; `result_json`) | Free |
+| `update_result` | Overwrite an analysis result for a round (creator only; `result_json`) | Free |
 
 Paid `analyze` actions take an optional per-call **`model`** (`claude-sonnet-5-6` default, `claude-sonnet-5-5`, `claude-opus-5-5`, or `claude-haiku-5-5`; the 4.x IDs `claude-sonnet-4-6`, `claude-opus-4-6` and `claude-haiku-4-5` are still accepted), which sets the credit cost: **Sonnet 60 / Opus 300 / Haiku 20**. Anonymous callers get 20 of these paid calls free per day per IP.
 
