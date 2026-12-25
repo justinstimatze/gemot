@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"html/template"
@@ -45,6 +46,14 @@ type tryCodeData struct {
 // nonce cache, /metrics counters); pass nil in demo mode to skip those
 // components. backend itself is always non-nil.
 func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backend, db *sql.DB, addr string, minter *principal.Minter) error {
+	// Without a secret every caller is admin. That is fine for the in-memory
+	// demo, not for a database that outlives the process.
+	apiSecret := os.Getenv("GEMOT_API_SECRET")
+	demoMode := db == nil
+	if !demoMode && strings.TrimSpace(apiSecret) == "" {
+		return errors.New("DATABASE_URL is set but GEMOT_API_SECRET is empty, which would make every caller an admin: set GEMOT_API_SECRET (e.g. `openssl rand -hex 32`), or unset DATABASE_URL to run the in-memory demo")
+	}
+
 	// Fail-fast template + static-asset checks. If an embed is missing
 	// or a template has a syntax error, surface here at startup rather
 	// than on the first /try/<code> request in production.
@@ -64,9 +73,6 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 	if err != nil {
 		return fmt.Errorf("parsing oauth-approved.html template: %w", err)
 	}
-
-	apiSecret := os.Getenv("GEMOT_API_SECRET")
-	demoMode := db == nil
 
 	// Initialize credit store. In demo mode (no SQL DB) it stays nil and
 	// every paid path no-ops via the existing `if creditStore != nil`

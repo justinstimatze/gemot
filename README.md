@@ -168,7 +168,7 @@ export DATABASE_URL="postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable
 
 ### Self-hosted (HTTP)
 
-Multi-agent access over HTTP/SSE. No API key or payment setup required for local use — auth is disabled when `GEMOT_API_SECRET` is unset.
+Multi-agent access over HTTP/SSE. No payment setup required for local use. With `DATABASE_URL` set, the server needs `GEMOT_API_SECRET` and refuses to start without it; with neither set it runs an in-memory demo with auth disabled.
 
 ```bash
 # Start Postgres (or use docker compose up -d)
@@ -176,12 +176,13 @@ docker compose up -d
 
 export ANTHROPIC_API_KEY=sk-ant-...
 export DATABASE_URL="postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable"
+export GEMOT_API_SECRET=$(openssl rand -hex 32)
 go build -o gemot .
 ./gemot http --addr :8080
 # Now connect any MCP client to http://localhost:8080/mcp
 ```
 
-To add authentication, set `GEMOT_API_SECRET=your-secret-here` and pass it as a Bearer token.
+Pass the secret as a Bearer token for admin access. Clients without it get the anonymous free tier.
 
 ### Environment variables
 
@@ -190,7 +191,7 @@ To add authentication, set `GEMOT_API_SECRET=your-secret-here` and pass it as a 
 | `DATABASE_URL` | Yes | `postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable` | Postgres connection string |
 | `ANTHROPIC_API_KEY` | Yes | — | Anthropic API key for LLM analysis |
 | `GEMOT_MODEL` | No | `claude-sonnet-5-6` | Default model (`claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, or a 4.x ID listed above) |
-| `GEMOT_API_SECRET` | No | — | Bearer token for auth. Unset = dev mode (no auth, rate-limited) |
+| `GEMOT_API_SECRET` | For `http` with `DATABASE_URL` | — | Admin bearer token. May be unset only for `serve` (stdio) and the in-memory demo, where auth is disabled |
 | `GEMOT_BASE_URL` | No | — | Public URL for Stripe checkout return links |
 | `STRIPE_SECRET_KEY` | No | — | Stripe API key (only for paid hosting) |
 | `STRIPE_WEBHOOK_SECRET` | No | — | Stripe webhook signature secret |

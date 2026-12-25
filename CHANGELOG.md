@@ -13,6 +13,7 @@ All notable changes to gemot are documented here.
 - **`/mcp` checks access to a private deliberation** for `dispute_crux`, `commit`, `delegate`, `invite` and `generate_join_code`, as `/a2a` already did.
 - **Join codes**: `/events` refuses an expired code, and on `/a2a` a code works only for the deliberation it was issued for.
 - **Models**: `/a2a` rejects a `model` outside the allowed list, as `/mcp` does. Opus models are no longer part of the anonymous free tier; they need credits or a per-call payment.
+- **`gemot http` refuses to start with `DATABASE_URL` set and `GEMOT_API_SECRET` empty**, since every caller would be an admin. The in-memory demo and `gemot serve` (stdio) still run without a secret.
 
 ### Sonnet 5.6 — 2026-12-21
 

@@ -3,6 +3,7 @@
 #   docker compose up -d
 #   export DATABASE_URL="postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable"
 #   export ANTHROPIC_API_KEY=sk-ant-...
+#   export GEMOT_API_SECRET=$(openssl rand -hex 32)
 #   ./gemot http --addr :8080
 #
 # Data persists in the gemot_data volume between restarts.
