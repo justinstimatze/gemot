@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -62,38 +63,87 @@ func (s *CreditStore) AddCredits(key string, amount int) (int, error) {
 	return balance, nil
 }
 
-// AddCreditsByEmail adds credits to the most recent key for an email. Returns the key and new balance.
-// Also sets stripe_session_id for idempotency (partial unique index prevents double-crediting).
-func (s *CreditStore) AddCreditsByEmail(email string, amount int, sessionID ...string) (string, int, error) {
-	var key string
-	err := s.db.QueryRow(`SELECT key FROM api_keys WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&key)
+// CheckoutResult says what a paid checkout session did.
+type CheckoutResult struct {
+	Key     string // the key that holds the credits
+	Balance int
+	Created bool // this session created Key, rather than adding to a key that already existed
+	Applied bool // this call added the credits (false: an earlier call already had)
+}
+
+// ErrKeyExists means a checkout was not applied because its email already has a key.
+var ErrKeyExists = errors.New("an api key already exists for this email")
+
+// ProvisionCheckout applies a paid checkout session exactly once, however often
+// and from wherever it is called. The credits go to the newest key for email,
+// or to a new key if there is none. With createOnly it returns ErrKeyExists
+// instead of adding credits to an existing key.
+//
+// The checkout_sessions row and the balance change commit together, and its
+// primary key makes the webhook and the success page take turns.
+func (s *CreditStore) ProvisionCheckout(sessionID, email, stripeCustomerID string, credits int, createOnly bool) (CheckoutResult, error) {
+	var res CheckoutResult
+	if sessionID == "" || email == "" || credits <= 0 {
+		return res, fmt.Errorf("checkout needs a session ID, an email and credits")
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
-		return "", 0, fmt.Errorf("no api key found for email %q", email)
+		return res, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ins, err := tx.Exec(`INSERT INTO checkout_sessions (session_id) VALUES ($1) ON CONFLICT (session_id) DO NOTHING`, sessionID)
+	if err != nil {
+		return res, err
+	}
+	if n, _ := ins.RowsAffected(); n == 0 {
+		err := tx.QueryRow(
+			`SELECT k.key, k.credits_remaining, c.created_key FROM checkout_sessions c JOIN api_keys k ON k.key = c.api_key WHERE c.session_id = $1`,
+			sessionID,
+		).Scan(&res.Key, &res.Balance, &res.Created)
+		return res, err
 	}
 
-	var balance int
-	if len(sessionID) > 0 && sessionID[0] != "" {
-		// Idempotency: only credit if this session hasn't already been applied.
-		// The WHERE clause rejects the UPDATE if stripe_session_id already matches,
-		// preventing double-crediting from duplicate webhook deliveries.
-		err = s.db.QueryRow(
-			`UPDATE api_keys SET credits_remaining = credits_remaining + $1, stripe_session_id = $3 WHERE key = $2 AND (stripe_session_id IS DISTINCT FROM $3) RETURNING credits_remaining`,
-			amount, key, sessionID[0],
-		).Scan(&balance)
-		if err != nil {
-			return key, 0, fmt.Errorf("credits already applied for session %s (idempotency check)", sessionID[0])
+	// Sessions applied before checkout_sessions existed are only on the key
+	// row, which does not say whether the session created that key.
+	err = tx.QueryRow(`SELECT key, credits_remaining FROM api_keys WHERE stripe_session_id = $1`, sessionID).Scan(&res.Key, &res.Balance)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return res, err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		res.Applied = true
+		err = tx.QueryRow(`SELECT key FROM api_keys WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&res.Key)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			res.Created = true
+			res.Balance = credits
+			if res.Key, err = RandomKey("gmt_"); err != nil {
+				return CheckoutResult{}, err
+			}
+			_, err = tx.Exec(
+				`INSERT INTO api_keys (key, email, credits_remaining, stripe_customer_id, stripe_session_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+				res.Key, email, credits, stripeCustomerID, sessionID, time.Now().UTC(),
+			)
+		case err == nil && createOnly:
+			return CheckoutResult{}, ErrKeyExists
+		case err == nil:
+			err = tx.QueryRow(
+				`UPDATE api_keys SET credits_remaining = credits_remaining + $1 WHERE key = $2 RETURNING credits_remaining`,
+				credits, res.Key,
+			).Scan(&res.Balance)
 		}
-		return key, balance, nil
-	} else {
-		err = s.db.QueryRow(
-			`UPDATE api_keys SET credits_remaining = credits_remaining + $1 WHERE key = $2 RETURNING credits_remaining`,
-			amount, key,
-		).Scan(&balance)
+		if err != nil {
+			return CheckoutResult{}, err
+		}
 	}
-	if err != nil {
-		return "", 0, err
+
+	if _, err := tx.Exec(`UPDATE checkout_sessions SET api_key = $2, created_key = $3 WHERE session_id = $1`, sessionID, res.Key, res.Created); err != nil {
+		return CheckoutResult{}, err
 	}
-	return key, balance, nil
+	if err := tx.Commit(); err != nil {
+		return CheckoutResult{}, err
+	}
+	return res, nil
 }
 
 // Deduct attempts to deduct credits from a key. Returns remaining balance.

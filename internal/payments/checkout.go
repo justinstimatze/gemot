@@ -2,6 +2,7 @@ package payments
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -177,35 +178,13 @@ func WebhookHandler(store *CreditStore) http.HandlerFunc {
 			}
 
 			if email != "" && credits > 0 {
-				// Check idempotency — skip if this session was already processed
-				var existingKey string
-				err := store.db.QueryRow("SELECT key FROM api_keys WHERE stripe_session_id = $1", sess.ID).Scan(&existingKey)
-				if err == nil {
-					// Already processed
-					keyPreview := existingKey
-					if len(keyPreview) > 12 {
-						keyPreview = keyPreview[:12]
-					}
-					slog.Info("webhook: session already processed", "session_id", sess.ID, "key_preview", keyPreview)
-					w.WriteHeader(http.StatusOK)
+				res, err := store.ProvisionCheckout(sess.ID, email, customerID, credits, false)
+				if err != nil {
+					slog.Error("webhook: failed to provision checkout", "session_id", sess.ID, "error", err)
+					w.WriteHeader(http.StatusInternalServerError) // Stripe retries
 					return
 				}
-
-				// Try to add to existing key, or create new one
-				key, balance, err := store.AddCreditsByEmail(email, credits, sess.ID)
-				if err != nil {
-					// No existing key — create one
-					key, err = store.GenerateKey(email, customerID, sess.ID, credits)
-					if err != nil {
-						slog.Error("failed to create api key", "error", err)
-						w.WriteHeader(http.StatusInternalServerError)
-						return
-					}
-					_ = credits // balance tracked in DB
-					slog.Info("new api key created", "email", email, "key_prefix", key[:12]+"...", "credits", credits)
-				} else {
-					slog.Info("credits added", "email", email, "added", credits, "balance", balance, "key_prefix", key[:12]+"...")
-				}
+				slog.Info("webhook: checkout provisioned", "session_id", sess.ID, "email", email, "applied", res.Applied, "created_key", res.Created, "credits", credits, "balance", res.Balance)
 			}
 		}
 
@@ -213,8 +192,10 @@ func WebhookHandler(store *CreditStore) http.HandlerFunc {
 	}
 }
 
-// SuccessHandler shows the API key after successful purchase.
-// It provisions the key inline if the webhook hasn't fired yet (race condition fix).
+// SuccessHandler shows the API key a purchase created. The email on a session
+// is whatever was typed at checkout, so a purchase that added credits to an
+// existing key shows nothing of that key.
+// It provisions a new key inline if the webhook hasn't fired yet (race condition fix).
 // GET /checkout/success?session_id=cs_...
 func SuccessHandler(store *CreditStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -253,34 +234,32 @@ func SuccessHandler(store *CreditStore) http.HandlerFunc {
 			return
 		}
 
-		// Check for existing key for this email
-		var key string
-		var balance int
-		err = store.db.QueryRow(
-			`SELECT key, credits_remaining FROM api_keys WHERE email = $1 ORDER BY created_at DESC LIMIT 1`,
-			email,
-		).Scan(&key, &balance)
-
-		if err != nil && email != "" {
-			// Webhook hasn't fired yet — provision the key inline
-			credits := 0
-			if c, ok := s.Metadata["credits"]; ok {
-				_, _ = fmt.Sscanf(c, "%d", &credits)
-			}
-			if credits > 0 {
-				customerID := ""
-				if s.Customer != nil {
-					customerID = s.Customer.ID
-				}
-				key, err = store.GenerateKey(email, customerID, s.ID, credits)
-				if err != nil {
-					slog.Error("success handler: failed to create key", "email", email, "error", err)
-				} else {
-					balance = credits
-					slog.Info("success handler: provisioned key inline", "email", email)
-				}
-			}
+		credits := 0
+		if c, ok := s.Metadata["credits"]; ok {
+			_, _ = fmt.Sscanf(c, "%d", &credits)
 		}
+		customerID := ""
+		if s.Customer != nil {
+			customerID = s.Customer.ID
+		}
+		// Create-only: adding to an existing key is left to the webhook.
+		res, err := store.ProvisionCheckout(s.ID, email, customerID, credits, true)
+		if errors.Is(err, ErrKeyExists) || (err == nil && !res.Created) {
+			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Purchase Complete</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
+<h1 style="font-size:1.5rem;font-weight:700;color:#059669;margin-bottom:1rem;">Payment received!</h1>
+<p style="color:#64748b;margin-bottom:1rem;">This email already has an API key, so your %d credits go to that key, usually within a minute. For security we don't show an existing key again. If you have lost it, email <a href="mailto:justin@gemot.dev" style="color:#4f46e5;">justin@gemot.dev</a>.</p>
+<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
+</body></html>`, credits)
+			return
+		}
+		if err != nil {
+			slog.Error("success handler: failed to provision checkout", "session_id", s.ID, "error", err)
+		}
+		key, balance := res.Key, res.Balance
 
 		if key == "" {
 			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Purchase Complete</title>

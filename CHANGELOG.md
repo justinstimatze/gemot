@@ -7,6 +7,7 @@ All notable changes to gemot are documented here.
 ### Access control and billing fixes — 2026-12-25
 
 - **Admin is an explicit signal.** Handlers, `CheckAccess`, `CheckParticipant` and the `List*` store methods look for `ContextKeyIsAdmin`; an empty key ID is refused. The admin secret, dev mode (no secret configured) and the stdio transport set it. Unauthenticated callers on `/mcp` and `/a2a` now act under a key ID per client IP (`sbx:<hash>`), so they can use and delete what they create. Their agent IDs change from `alice` to `sbx:<hash>:alice`, and private deliberations created anonymously before this release are reachable only by an admin.
+- **The checkout success page shows a key only if that checkout created it.** When the email already has a key, the credits go to that key and the page says so without showing it. Each Stripe session is recorded in a new `checkout_sessions` table in the same transaction as its credits, so repeated or out-of-order webhook deliveries apply once.
 
 ### Sonnet 5.6 — 2026-12-21
 
