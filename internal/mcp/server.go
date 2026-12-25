@@ -1426,6 +1426,13 @@ func (s *server) gateSandbox(ctx context.Context, scope payments.ChallengeScope,
 	if s.sandboxQuota == nil {
 		return nil
 	}
+	// The free tier covers the cheaper models; Opus-priced ones need funding.
+	if payments.CreditCost(scope.Model) >= payments.CostOpus && !deliberation.IsAdmin(ctx) {
+		if s.mppCfg.Enabled {
+			return payments.PaymentRequiredError(s.mppCfg, scope, description)
+		}
+		return fmt.Errorf("model %q is not in the free tier — choose a Sonnet or Haiku model, or fund credits at https://gemot.dev/pricing", scope.Model)
+	}
 	ip, _ := ctx.Value(payments.ContextKeyClientIP{}).(string)
 	if allowed, _ := s.sandboxQuota.Allow(ip); allowed {
 		return nil

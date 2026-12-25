@@ -12,6 +12,7 @@ All notable changes to gemot are documented here.
 - **`analyze` `update_result` and `cancel` are for the deliberation's creator or an admin**, on both `/mcp` and `/a2a`. Other participants can still `challenge` a result or `dispute_crux`.
 - **`/mcp` checks access to a private deliberation** for `dispute_crux`, `commit`, `delegate`, `invite` and `generate_join_code`, as `/a2a` already did.
 - **Join codes**: `/events` refuses an expired code, and on `/a2a` a code works only for the deliberation it was issued for.
+- **Models**: `/a2a` rejects a `model` outside the allowed list, as `/mcp` does. Opus models are no longer part of the anonymous free tier; they need credits or a per-call payment.
 
 ### Sonnet 5.6 — 2026-12-21
 

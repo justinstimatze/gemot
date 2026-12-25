@@ -182,3 +182,21 @@ func TestHandleAnalyzeToolReframeValidatesBeforeChargingSandboxQuota(t *testing.
 		t.Fatalf("expected the precondition error, got: %s", tc.Text)
 	}
 }
+
+func TestSandboxQuotaExcludesOpus(t *testing.T) {
+	s := &server{sandboxQuota: payments.NewSandboxQuota(1, time.Hour)}
+	free := sandboxCtx("203.0.113.5")
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-4-6"} {
+		if err := s.gateSandbox(free, payments.ChallengeScope{Model: model}, ""); err == nil {
+			t.Errorf("%s ran on the free tier", model)
+		}
+	}
+	// The refusals above used none of the one-call quota.
+	if err := s.gateSandbox(free, payments.ChallengeScope{Model: "claude-sonnet-5-6"}, ""); err != nil {
+		t.Errorf("sonnet refused: %v", err)
+	}
+	admin := deliberation.WithAdmin(context.Background())
+	if err := s.gateSandbox(admin, payments.ChallengeScope{Model: "claude-opus-5-5"}, ""); err != nil {
+		t.Errorf("admin refused opus: %v", err)
+	}
+}

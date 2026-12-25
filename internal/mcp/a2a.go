@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/justinstimatze/gemot/internal/deliberation"
+	"github.com/justinstimatze/gemot/internal/llm"
 	"github.com/justinstimatze/gemot/internal/payments"
 	"github.com/justinstimatze/gemot/internal/principal"
 	"github.com/justinstimatze/gemot/internal/store"
@@ -261,8 +262,12 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 		checkAccess := func(deliberationID string) error {
 			return svc.CheckAccess(ctx, deliberationID, keyID)
 		}
-		// Credit deduction helper for LLM calls
+		// Credit deduction helper for LLM calls. Every paid action takes its
+		// model through here, so this is also where the model is validated.
 		deductCredits := func(model string) (int, error) {
+			if model != "" && !llm.AllowedModels[model] {
+				return 0, fmt.Errorf("unsupported model %q — allowed: %s", model, llm.AllowedModelList())
+			}
 			if isAdmin || creditStore == nil || token == "" || !strings.HasPrefix(token, "gmt_") {
 				return 0, nil
 			}
