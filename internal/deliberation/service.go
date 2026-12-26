@@ -913,8 +913,12 @@ func (s *Service) SetTemplate(ctx context.Context, deliberationID, template, cal
 	if err != nil {
 		return fmt.Errorf("deliberation not found: %w", err)
 	}
-	if d.CreatorKey != "" && d.CreatorKey != callerKeyID {
-		return fmt.Errorf("only the deliberation creator can change the template")
+	check := s.CheckOwner
+	if d.CreatorKey == "" {
+		check = s.CheckAccess // nobody owns it, so access is enough
+	}
+	if err := check(ctx, deliberationID, callerKeyID); err != nil {
+		return err
 	}
 	// Note: template name and rules are updated in two separate DB calls.
 	// If the rules update fails, the template name is set but rules are stale.
