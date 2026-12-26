@@ -2112,6 +2112,10 @@ func (s *Service) ReframePosition(ctx context.Context, deliberationID, positionI
 	if err != nil {
 		return "", fmt.Errorf("position not found: %w", err)
 	}
+	// Callers are checked against deliberationID, so the position must be in it.
+	if pos.DeliberationID != deliberationID {
+		return "", fmt.Errorf("position does not belong to this deliberation")
+	}
 
 	// Get other positions for context
 	positions, err := s.store.GetPositions(ctx, deliberationID, nil)
