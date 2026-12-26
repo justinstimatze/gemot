@@ -32,6 +32,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +55,8 @@ type Backend interface {
 	// Audit log
 	LogAuditEvent(keyID, ip, method, deliberationID, agentID string)
 	GetAuditLog(deliberationID string, limit int) ([]map[string]string, error)
+	LogReads(keyID, op string, deliberationIDs []string)
+	PurgeReadLog(maxAge time.Duration) (int, error)
 
 	// Async-analysis job tracking
 	CreateJob(j *Job) error
@@ -1207,6 +1210,29 @@ func (m *MemoryStore) LogAuditEvent(keyID, ip, method, deliberationID, agentID s
 	})
 }
 
+// LogReads matches *DB.LogReads.
+func (m *MemoryStore) LogReads(keyID, op string, deliberationIDs []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range deliberationIDs {
+		if d := m.deliberations[id]; d != nil && d.Visibility != "" && d.Visibility != "open" {
+			m.auditLog = append(m.auditLog, auditEntry{KeyID: keyID, Method: readPrefix + op, DeliberationID: id, CreatedAt: time.Now().UTC()})
+		}
+	}
+}
+
+// PurgeReadLog matches *DB.PurgeReadLog.
+func (m *MemoryStore) PurgeReadLog(maxAge time.Duration) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := len(m.auditLog)
+	cutoff := time.Now().Add(-maxAge)
+	m.auditLog = slices.DeleteFunc(m.auditLog, func(e auditEntry) bool {
+		return strings.HasPrefix(e.Method, readPrefix) && e.CreatedAt.Before(cutoff)
+	})
+	return before - len(m.auditLog), nil
+}
+
 // GetAuditLog returns the most recent entries for a deliberation, newest
 // first, capped at limit. Returns []map[string]string to match
 // *DB.GetAuditLog's shape (lets MCP admin tool serialize uniformly).
@@ -1216,7 +1242,7 @@ func (m *MemoryStore) GetAuditLog(deliberationID string, limit int) ([]map[strin
 	var out []map[string]string
 	for i := len(m.auditLog) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
 		e := m.auditLog[i]
-		if e.DeliberationID == deliberationID {
+		if e.DeliberationID == deliberationID && !strings.HasPrefix(e.Method, readPrefix) {
 			out = append(out, map[string]string{
 				"key_id":          e.KeyID,
 				"ip":              e.IP,

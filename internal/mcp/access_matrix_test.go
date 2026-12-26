@@ -84,6 +84,7 @@ var actionMatrix = []actionRow{
 	{tool: "deliberation", action: "set_template", mcp: adminOnly, a2a: adminOnly, args: func(f *matrixFixture) args {
 		d, err := f.svc.CreateDeliberation(f.ctx, secret, "", deliberation.WithVisibility("private"))
 		f.must(err)
+		f.delib = d.ID
 		return args{"deliberation_id": d.ID, "template": "jury"}
 	}},
 	{tool: "deliberation", action: "export", mcp: members, a2a: members, args: delib},
@@ -324,8 +325,12 @@ func (f *matrixFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+func (f *matrixFixture) ip() string {
+	return fmt.Sprintf("203.0.113.%d", 1+slices.Index(matrixCallers, f.caller))
+}
+
 func (f *matrixFixture) identify(r *http.Request) {
-	r.Header.Set("Fly-Client-IP", fmt.Sprintf("203.0.113.%d", 1+slices.Index(matrixCallers, f.caller)))
+	r.Header.Set("Fly-Client-IP", f.ip())
 	if key := f.keys[f.caller]; key != "" {
 		r.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -419,9 +424,16 @@ func (f *matrixFixture) get(row routeRow) (string, error) {
 // the row is missing an argument and proves nothing.
 var refusal = regexp.MustCompile(`access denied|only the deliberation creator|admin only|invalid join code|position does not belong|^Authorization: Bearer`)
 
-// check compares one response with one cell of the matrix.
-func (f *matrixFixture) check(want string, sees bool, stopsAt, text string, err error) {
+// check compares one response with one cell of the matrix. op is the name of
+// the call in the read log.
+func (f *matrixFixture) check(op, want string, sees bool, stopsAt, text string, err error) {
 	f.t.Helper()
+	_, action, _ := strings.Cut(op, ":")
+	if !writeOnly[action] {
+		f.checkReadLog(op, want)
+	} else if err == nil && strings.Contains(text, secret) {
+		f.t.Errorf("%s returns private text, so it cannot be in writeOnly: %.300s", action, text)
+	}
 	allowed := want[slices.Index(matrixCallers, f.caller)] == 'Y'
 	if err != nil && stopsAt != "" && strings.Contains(err.Error(), stopsAt) {
 		err = nil
@@ -444,6 +456,40 @@ func (f *matrixFixture) check(want string, sees bool, stopsAt, text string, err 
 	}
 }
 
+// checkReadLog requires one read record for the private deliberation when the
+// caller may use op, and none when it may not.
+func (f *matrixFixture) checkReadLog(op, want string) {
+	f.t.Helper()
+	if want == anyone || want == anyKey || op == "/metrics" || op == "/balance" || op == "/a2a:deliberation:create_share" {
+		return // these give access to no private deliberation
+	}
+	keyID := payments.SandboxKeyID(testSecret, f.ip())
+	switch key := f.keys[f.caller]; {
+	case key == "" || op == "/join" || op == "/try": // pages that read no credentials
+	case f.caller == "admin":
+		keyID = "admin"
+	default:
+		keyID = payments.KeyID(key)
+	}
+	wantRows := []string{}
+	if want[slices.Index(matrixCallers, f.caller)] == 'Y' {
+		wantRows = []string{keyID + " read:" + op + " ip="}
+	}
+	rows, err := f.db.RawDB().Query(`SELECT key_id || ' ' || method || ' ip=' || ip FROM audit_log WHERE method LIKE 'read:%' AND deliberation_id = $1`, f.delib)
+	f.must(err)
+	defer rows.Close()
+	got := []string{}
+	for rows.Next() {
+		var row string
+		f.must(rows.Scan(&row))
+		got = append(got, row)
+	}
+	f.must(rows.Err())
+	if !slices.Equal(got, wantRows) {
+		f.t.Errorf("read log has %q, want %q", got, wantRows)
+	}
+}
+
 func TestAccessMatrix(t *testing.T) {
 	base := newMatrixFixture(t)
 	for _, caller := range matrixCallers {
@@ -454,7 +500,7 @@ func TestAccessMatrix(t *testing.T) {
 					params := row.args(f)
 					params["action"] = row.action
 					text, err := f.callMCP("/mcp", row.tool, params)
-					f.check(row.mcp, row.sees, row.stopsAt, text, err)
+					f.check("/mcp:"+row.tool+":"+row.action, row.mcp, row.sees, row.stopsAt, text, err)
 				})
 			}
 			if row.a2a != absent {
@@ -463,7 +509,7 @@ func TestAccessMatrix(t *testing.T) {
 					params := row.args(f)
 					params["action"] = row.action
 					text, err := f.callA2A(row.tool, params)
-					f.check(row.a2a, row.sees, row.stopsAt, text, err)
+					f.check("/a2a:"+row.tool+":"+row.action, row.a2a, row.sees, row.stopsAt, text, err)
 				})
 			}
 		}
@@ -474,14 +520,14 @@ func TestAccessMatrix(t *testing.T) {
 			t.Run(route+" get/"+caller, func(t *testing.T) {
 				f := base.as(t, caller)
 				text, err := f.callMCP(route, "deliberation", args{"action": "get", "deliberation_id": f.delib})
-				f.check(members, false, "", text, err)
+				f.check("/mcp:deliberation:get", members, false, "", text, err)
 			})
 		}
 		for _, row := range routeMatrix {
 			t.Run(row.pattern+"/"+caller, func(t *testing.T) {
 				f := base.as(t, caller)
 				text, err := f.get(row)
-				f.check(row.want, row.stream, "", text, err)
+				f.check(strings.TrimSuffix(strings.TrimPrefix(row.pattern, "GET "), "/"), row.want, row.stream, "", text, err)
 			})
 		}
 	}

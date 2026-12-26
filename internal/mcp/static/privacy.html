@@ -35,6 +35,7 @@
   <li><strong>Payment data:</strong> Processed entirely by <a href="https://stripe.com/privacy">Stripe</a>. We never see or store your card number. We store your Stripe customer ID and checkout session ID for billing reconciliation.</li>
   <li><strong>API keys:</strong> Generated and stored server-side. Used to authenticate requests and track credit balances.</li>
   <li><strong>Deliberation content:</strong> Positions, votes, and analysis results submitted through gemot's MCP tools. Stored in our database to provide the service.</li>
+  <li><strong>Access records:</strong> When a deliberation that is not public is opened, we record the time, the key ID (a hash, not the key itself; without a key, a hashed identifier), the deliberation ID and the action used. Content and IP addresses are not part of the record.</li>
   <li><strong>Server logs:</strong> IP addresses, timestamps, and request paths. Retained for operational troubleshooting and abuse prevention.</li>
 </ul>
 
@@ -49,6 +50,7 @@
 <ul>
   <li><strong>Deliberation content:</strong> Retained for the lifetime of the deliberation. There is currently no automatic expiration. You may request deletion at any time.</li>
   <li><strong>Account and billing data:</strong> Retained as long as your account is active, plus any period required for tax/legal compliance.</li>
+  <li><strong>Access records:</strong> Deleted after 90 days.</li>
   <li><strong>Server logs:</strong> Retained for up to 30 days.</li>
 </ul>
 

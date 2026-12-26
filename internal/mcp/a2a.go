@@ -284,8 +284,10 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 			}
 		}
 
-		// Audit log write operations
 		action := str(req.Params, "action")
+		ctx = withReadScope(ctx, keyID, "/a2a", strings.TrimPrefix(req.Method, "gemot/"), action)
+
+		// Audit log write operations
 		if auditLog != nil {
 			writeOps := map[string]map[string]bool{
 				"gemot/deliberation": {"create": true, "delete": true, "set_template": true},

@@ -295,6 +295,7 @@ type Service struct {
 	// Optional audit logger — set via SetAuditLogger after construction.
 	// Logs all write operations at the service layer so nothing bypasses the audit trail.
 	auditFn func(method, deliberationID, agentID string)
+	readFn  func(keyID, op string, deliberationIDs []string) // see readlog.go
 
 	// Verifier for principal delegation credentials backing on_behalf_of.
 	// Defaults in NewService to a LocalVerifier over the agent-key registry;
@@ -1028,15 +1029,18 @@ func (s *Service) GetLatestAnalysisResult(ctx context.Context, deliberationID st
 }
 
 func (s *Service) ListDeliberations(ctx context.Context, limit, offset int, keyID string) ([]Deliberation, error) {
-	return s.store.ListDeliberations(ctx, limit, offset, keyID)
+	ds, err := s.store.ListDeliberations(ctx, limit, offset, keyID)
+	return s.logListed(ctx, ds, err)
 }
 
 func (s *Service) ListByGroup(ctx context.Context, groupID string, limit, offset int, keyID string) ([]Deliberation, error) {
-	return s.store.ListByGroup(ctx, groupID, limit, offset, keyID)
+	ds, err := s.store.ListByGroup(ctx, groupID, limit, offset, keyID)
+	return s.logListed(ctx, ds, err)
 }
 
 func (s *Service) ListByAgent(ctx context.Context, agentID string, limit, offset int, keyID string) ([]Deliberation, error) {
-	return s.store.ListByAgent(ctx, agentID, limit, offset, keyID)
+	ds, err := s.store.ListByAgent(ctx, agentID, limit, offset, keyID)
+	return s.logListed(ctx, ds, err)
 }
 
 func (s *Service) SetGroupID(ctx context.Context, deliberationID, groupID string) error {
@@ -2430,6 +2434,7 @@ func (s *Service) JoinDeliberation(ctx context.Context, code, agentID string) (s
 	if err != nil {
 		return "", "", err
 	}
+	s.LogRead(ctx, jc.DeliberationID)
 	return jc.DeliberationID, jc.Role, nil
 }
 
@@ -2443,6 +2448,7 @@ func (s *Service) LookupJoinCode(ctx context.Context, code string) (*JoinCode, *
 	if err != nil {
 		return jc, nil, nil
 	}
+	s.LogRead(ctx, d.ID)
 	return jc, d, nil
 }
 
@@ -2450,6 +2456,14 @@ func (s *Service) LookupJoinCode(ctx context.Context, code string) (*JoinCode, *
 // Returns nil if access is allowed, error if denied. Admin access comes only
 // from the context (see IsAdmin); an empty keyID is denied.
 func (s *Service) CheckAccess(ctx context.Context, deliberationID, keyID string) error {
+	err := s.checkAccess(ctx, deliberationID, keyID)
+	if err == nil {
+		s.LogRead(ctx, deliberationID)
+	}
+	return err
+}
+
+func (s *Service) checkAccess(ctx context.Context, deliberationID, keyID string) error {
 	if IsAdmin(ctx) {
 		return nil
 	}

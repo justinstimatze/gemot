@@ -145,6 +145,12 @@ func newHTTPMux(ctx context.Context, svc *deliberation.Service, backend store.Ba
 	svc.SetAuditLogger(func(method, deliberationID, agentID string) {
 		backend.LogAuditEvent("", "", method, deliberationID, agentID)
 	})
+	svc.SetReadLogger(backend.LogReads)
+	// Someone holding a join code or share token has no key, so their reads
+	// are logged under the same hashed ID a keyless caller gets on /mcp.
+	withCodeHolder := func(r *http.Request, op string) context.Context {
+		return deliberation.WithReadScope(r.Context(), payments.SandboxKeyID(apiSecret, ClientIP(r)), op)
+	}
 
 	// Per-key analyze rate limit: 10 concurrent analyses per minute
 	// per API key. Credits bound the dollar spend; this limiter bounds
@@ -405,7 +411,7 @@ func newHTTPMux(ctx context.Context, svc *deliberation.Service, backend store.Ba
 			return
 		}
 
-		jc, d, err := svc.LookupJoinCode(r.Context(), code)
+		jc, d, err := svc.LookupJoinCode(withCodeHolder(r, "/join"), code)
 		if err != nil {
 			jsonError(w, http.StatusNotFound, "join_code_not_found", "invalid or expired join code", "request a new join code, or see https://gemot.dev/docs")
 			return
@@ -755,6 +761,7 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		if strings.HasPrefix(token, "gmt_") {
 			exportKeyID = payments.KeyID(token)
 		}
+		accessCtx = deliberation.WithReadScope(accessCtx, exportKeyID, "/export")
 		if err := svc.CheckAccess(accessCtx, deliberationID, exportKeyID); err != nil {
 			jsonError(w, http.StatusForbidden, "access_denied", "access denied", "this deliberation is private; use a key on its ACL")
 			return
@@ -933,7 +940,7 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		}
 
 		// Look up the join code and show the sandbox page
-		jc, d, err := svc.LookupJoinCode(r.Context(), code)
+		jc, d, err := svc.LookupJoinCode(withCodeHolder(r, "/try"), code)
 		if err != nil {
 			jsonError(w, http.StatusNotFound, "sandbox_not_found", "invalid or expired sandbox code", "start a new sandbox at /try")
 			return

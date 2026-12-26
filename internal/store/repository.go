@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -1055,7 +1056,7 @@ func (s *DB) GetAuditLog(deliberationID string, limit int) ([]map[string]string,
 	if limit < 0 {
 		// No limit — return all entries (used by export)
 		rows, err = s.db.Query(
-			`SELECT id, COALESCE(timestamp, NOW()), COALESCE(key_id,''), method, COALESCE(agent_id,'') FROM audit_log WHERE deliberation_id = $1 ORDER BY id ASC`,
+			`SELECT id, COALESCE(timestamp, NOW()), COALESCE(key_id,''), method, COALESCE(agent_id,'') FROM audit_log WHERE deliberation_id = $1 AND method NOT LIKE 'read:%' ORDER BY id ASC`,
 			deliberationID,
 		)
 	} else {
@@ -1063,7 +1064,7 @@ func (s *DB) GetAuditLog(deliberationID string, limit int) ([]map[string]string,
 			limit = 50
 		}
 		rows, err = s.db.Query(
-			`SELECT id, COALESCE(timestamp, NOW()), COALESCE(key_id,''), method, COALESCE(agent_id,'') FROM audit_log WHERE deliberation_id = $1 ORDER BY id ASC LIMIT $2`,
+			`SELECT id, COALESCE(timestamp, NOW()), COALESCE(key_id,''), method, COALESCE(agent_id,'') FROM audit_log WHERE deliberation_id = $1 AND method NOT LIKE 'read:%' ORDER BY id ASC LIMIT $2`,
 			deliberationID, limit,
 		)
 	}
@@ -1101,6 +1102,37 @@ func (s *DB) LogAuditEvent(keyID, ip, method, deliberationID, agentID string) {
 		`INSERT INTO audit_log (key_id, ip, method, deliberation_id, agent_id) VALUES ($1, $2, $3, $4, $5)`,
 		keyID, ip, method, deliberationID, agentID,
 	)
+}
+
+// readPrefix starts the method of an audit_log row that records a read. Those
+// rows are for the operator: GetAuditLog, which participants can call, leaves
+// them out.
+const readPrefix = "read:"
+
+// LogReads records that keyID was given access to these deliberations through
+// op, leaving out the public ones. A failure is logged and never reaches the
+// caller, so the read itself still succeeds.
+func (s *DB) LogReads(keyID, op string, deliberationIDs []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO audit_log (key_id, method, deliberation_id)
+		 SELECT $1, $2, id FROM deliberations WHERE id = ANY($3) AND COALESCE(visibility, '') NOT IN ('', 'open')`,
+		keyID, readPrefix+op, deliberationIDs,
+	)
+	if err != nil {
+		slog.Error("read log write failed", "key_id", keyID, "op", op, "deliberations", len(deliberationIDs), "error", err)
+	}
+}
+
+// PurgeReadLog deletes read records older than maxAge. Write records stay.
+func (s *DB) PurgeReadLog(maxAge time.Duration) (int, error) {
+	res, err := s.db.Exec(`DELETE FROM audit_log WHERE method LIKE 'read:%' AND timestamp < $1`, time.Now().Add(-maxAge))
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 // purgeByQuery finds deliberation IDs matching the query and hard-deletes

@@ -131,6 +131,39 @@ func (s *server) audit(ctx context.Context, method, deliberationID, agentID stri
 // Version is the current gemot release version.
 const Version = "0.13.1"
 
+// writeOnly lists the actions that return nothing from the deliberation they
+// change. The read log leaves them out; any action not listed is logged.
+var writeOnly = map[string]bool{
+	"deliberation:delete": true, "deliberation:set_template": true, "deliberation:set_group": true,
+	"participate:submit_position": true, "participate:publish_position": true, "participate:vote": true, "participate:withdraw": true,
+	"analyze:update_result": true, "analyze:cancel": true, "analyze:challenge": true, "analyze:dispute_crux": true,
+	"decide:commit": true, "decide:fulfill": true, "decide:break": true, "decide:record_access": true,
+	"coordinate:delegate": true, "coordinate:invite": true, "coordinate:generate_join_code": true,
+}
+
+func withReadScope(ctx context.Context, keyID, endpoint, tool, action string) context.Context {
+	op := tool + ":" + action
+	if writeOnly[op] {
+		return ctx
+	}
+	return deliberation.WithReadScope(ctx, keyID, endpoint+":"+op)
+}
+
+// withToolReadScope names the tool and action of each call for the read log.
+func withToolReadScope(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		if call, ok := req.GetParams().(*sdkmcp.CallToolParamsRaw); ok {
+			var args struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(call.Arguments, &args) // the handler reports bad arguments
+			keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
+			ctx = withReadScope(ctx, keyID, "/mcp", call.Name, args.Action)
+		}
+		return next(ctx, method, req)
+	}
+}
+
 // newServer creates an MCP server with 7 grouped tools.
 func newServer(s *server) *sdkmcp.Server {
 	srv := sdkmcp.NewServer(&sdkmcp.Implementation{
@@ -139,6 +172,7 @@ func newServer(s *server) *sdkmcp.Server {
 	}, &sdkmcp.ServerOptions{
 		Instructions: serverInstructions,
 	})
+	srv.AddReceivingMiddleware(withToolReadScope)
 
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name: "deliberation",

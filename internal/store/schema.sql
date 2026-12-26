@@ -195,6 +195,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
     deliberation_id TEXT DEFAULT '',
     agent_id TEXT DEFAULT ''
 );
+-- Reads of non-public deliberations are rows whose method is
+-- "read:<endpoint>:<tool>:<action>", kept for 90 days (see PurgeReadLog).
+CREATE INDEX IF NOT EXISTS idx_audit_log_reads ON audit_log(timestamp) WHERE method LIKE 'read:%';
 
 CREATE TABLE IF NOT EXISTS context_access (
     deliberation_id TEXT NOT NULL,

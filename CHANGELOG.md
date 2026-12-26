@@ -11,6 +11,8 @@ All notable changes to gemot are documented here.
 - **Cancelling an analysis no longer refunds it**, because its model calls have already run. Failures, timeouts and shutdowns on gemot's side still refund. On `/a2a` that refund used the key ID, which matches no key, so it never arrived; it now does.
 - **`analyze` `update_result` and `cancel` are for the deliberation's creator or an admin**, on both `/mcp` and `/a2a`. Other participants can still `challenge` a result or `dispute_crux`.
 - **`/mcp` checks access to a private deliberation** for `dispute_crux`, `commit`, `delegate`, `invite` and `generate_join_code`, as `/a2a` already did.
+- **Reads of non-public deliberations are recorded** in `audit_log`: time, key ID, deliberation ID, endpoint and action, with no content, IP address or API key. Records are deleted after 90 days and are for the operator: `get_audit_log` and exports still list writes only.
+- **`set_template` uses the same access checks as other owner actions**, so an admin can now change the template too, and **`reframe` accepts only a position from the deliberation it is given**.
 - **Join codes**: `/events` refuses an expired code, and on `/a2a` a code works only for the deliberation it was issued for.
 - **Models**: `/a2a` rejects a `model` outside the allowed list, as `/mcp` does. Opus models are no longer part of the anonymous free tier; they need credits or a per-call payment.
 - **`gemot http` refuses to start with `DATABASE_URL` set and `GEMOT_API_SECRET` empty**, since every caller would be an admin. The in-memory demo and `gemot serve` (stdio) still run without a secret.
