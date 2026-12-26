@@ -25,6 +25,19 @@ var keyPageHTML string
 
 var keyPage = template.Must(template.New("key").Parse(keyPageHTML))
 
+// checkoutMessage fills messagePage. Help, if set, ends in the support address.
+type checkoutMessage struct{ Title, Text, Help string }
+
+var messagePage = template.Must(template.New("message").Parse(`<!DOCTYPE html><html><head><title>Gemot — {{.Title}}</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
+<h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">{{.Title}}</h1>
+<p style="color:#64748b;margin-bottom:1rem;">{{.Text}}{{if .Help}} {{.Help}} <a href="mailto:justin@gemot.dev" style="color:#4f46e5;">justin@gemot.dev</a>.{{end}}</p>
+<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
+</body></html>`))
+
 // CreditPack defines a purchasable credit pack.
 type CreditPack struct {
 	Name     string
@@ -42,12 +55,45 @@ var CreditPacks = []CreditPack{
 	{Name: "Micro", Credits: 10, PriceUSD: 10},
 }
 
+// Session metadata says where the credits go. Sessions opened by a version that
+// set neither key are applied by the webhook alone (see SuccessHandler).
+const (
+	metaKeyRef = "key_ref" // add credits to the key with this KeyID
+	metaNewKey = "new_key" // create a key
+)
+
 // CheckoutHandler creates a Stripe Checkout session for purchasing credits.
-// GET /checkout?pack=starter|standard|pro
+// GET /checkout?pack=starter|standard|pro buys a new key. With a key in the
+// Authorization header, or in the api_key field of a POST form, the purchase
+// adds credits to that key. A key in the URL is refused: URLs end up in logs.
 func CheckoutHandler(store *CreditStore, baseURL string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		packName := r.URL.Query().Get("pack")
-		email := r.URL.Query().Get("email") // optional — Stripe Checkout collects it if empty
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		packName := r.FormValue("pack")
+		email := r.FormValue("email") // optional receipt address; Stripe Checkout asks for it if empty
+
+		if r.URL.Query().Has("api_key") {
+			WriteJSONError(w, http.StatusBadRequest, "api_key_in_url", "do not put an API key in a URL", "send it in the Authorization header or in a POST form body")
+			return
+		}
+		key := BearerToken(r.Header.Get("Authorization"))
+		if key == "" {
+			key = strings.TrimSpace(r.PostFormValue("api_key"))
+		}
+		// Only a plain GET buys a new key. A POST or a header whose key is
+		// missing or unreadable is a failed top-up, not a request for a new key.
+		if r.Method == http.MethodPost || r.Header.Get("Authorization") != "" {
+			active, err := store.KeyActive(key)
+			if err != nil {
+				slog.Error("checkout: key lookup failed", "error", err)
+				WriteJSONError(w, http.StatusInternalServerError, "key_lookup_failed", "could not check the API key", "retry in a moment")
+				return
+			}
+			if !active {
+				WriteJSONError(w, http.StatusUnauthorized, "invalid_api_key", "invalid API key — nothing was charged", "go back and check the key, or buy without one to get a new key")
+				return
+			}
+		}
 
 		var pack *CreditPack
 		for i := range CreditPacks {
@@ -109,8 +155,10 @@ func CheckoutHandler(store *CreditStore, baseURL string) http.HandlerFunc {
 		}
 		params.AddMetadata("credits", fmt.Sprintf("%d", pack.Credits))
 		params.AddMetadata("pack", pack.Name)
-		if email != "" {
-			params.AddMetadata("email", email)
+		if key != "" {
+			params.AddMetadata(metaKeyRef, KeyID(key))
+		} else {
+			params.AddMetadata(metaNewKey, "1")
 		}
 
 		s, err := session.New(params)
@@ -186,14 +234,14 @@ func WebhookHandler(store *CreditStore) http.HandlerFunc {
 				return
 			}
 
-			if email != "" && credits > 0 {
-				res, err := store.ProvisionCheckout(sess.ID, email, customerID, credits, false)
+			if credits > 0 {
+				res, err := store.ProvisionCheckout(sess.ID, sess.Metadata[metaKeyRef], email, customerID, credits)
 				if err != nil {
 					slog.Error("webhook: failed to provision checkout", "session_id", sess.ID, "error", err)
 					w.WriteHeader(http.StatusInternalServerError) // Stripe retries
 					return
 				}
-				slog.Info("webhook: checkout provisioned", "session_id", sess.ID, "email", email, "applied", res.Applied, "created_key", res.Created, "credits", credits, "balance", res.Balance)
+				slog.Info("webhook: checkout provisioned", "session_id", sess.ID, "key_id", KeyID(res.Key), "applied", res.Applied, "created_key", res.Created, "credits", credits, "balance", res.Balance)
 			}
 		}
 
@@ -201,10 +249,11 @@ func WebhookHandler(store *CreditStore) http.HandlerFunc {
 	}
 }
 
-// SuccessHandler shows the API key a purchase created. The email on a session
-// is whatever was typed at checkout, so a purchase that added credits to an
-// existing key shows nothing of that key.
-// It provisions a new key inline if the webhook hasn't fired yet (race condition fix).
+// SuccessHandler shows the API key a purchase created, once. A purchase that
+// added credits to an existing key says so and shows nothing of that key.
+// It applies the purchase itself if the webhook hasn't arrived yet, except for
+// sessions that do not say where the credits go: those were opened by an older
+// version, which may have applied them already without leaving a record here.
 // GET /checkout/success?session_id=cs_...
 func SuccessHandler(store *CreditStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -228,18 +277,16 @@ func SuccessHandler(store *CreditStore) http.HandlerFunc {
 			email = s.CustomerDetails.Email
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		show := func(page *template.Template, data any) {
+			if err := page.Execute(w, data); err != nil {
+				slog.Error("success page: render failed", "session_id", s.ID, "error", err)
+			}
+		}
 
 		// If session is not paid yet, show processing message
 		if s.PaymentStatus != stripe.CheckoutSessionPaymentStatusPaid {
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Processing</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">Payment processing...</h1>
-<p style="color:#64748b;margin-bottom:1rem;">Your payment is still being processed. Please refresh this page in a few seconds.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`)
+			show(messagePage, checkoutMessage{Title: "Payment processing...", Text: "Your payment is still being processed. Please refresh this page in a few seconds."})
 			return
 		}
 
@@ -251,40 +298,35 @@ func SuccessHandler(store *CreditStore) http.HandlerFunc {
 		if s.Customer != nil {
 			customerID = s.Customer.ID
 		}
-		// Create-only: adding to an existing key is left to the webhook.
-		res, err := store.ProvisionCheckout(s.ID, email, customerID, credits, true)
-		if errors.Is(err, ErrKeyExists) || (err == nil && !res.Created) {
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Purchase Complete</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;color:#059669;margin-bottom:1rem;">Payment received!</h1>
-<p style="color:#64748b;margin-bottom:1rem;">This email already has an API key, so your %d credits go to that key, usually within a minute. For security we don't show an existing key again. If you have lost it, email <a href="mailto:justin@gemot.dev" style="color:#4f46e5;">justin@gemot.dev</a>.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`, credits)
-			return
+		keyRef := s.Metadata[metaKeyRef]
+		var res CheckoutResult
+		if keyRef != "" || s.Metadata[metaNewKey] != "" {
+			res, err = store.ProvisionCheckout(s.ID, keyRef, email, customerID, credits)
+		} else {
+			res, err = store.CheckoutOutcome(s.ID)
 		}
 		if err != nil {
-			slog.Error("success handler: failed to provision checkout", "session_id", s.ID, "error", err)
-		}
-
-		if res.Key == "" {
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Purchase Complete</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;color:#059669;margin-bottom:1rem;">Payment received!</h1>
-<p style="color:#64748b;margin-bottom:1rem;">Your API key is being provisioned. If you don't receive it within a few minutes, email <a href="mailto:justin@gemot.dev" style="color:#4f46e5;">justin@gemot.dev</a>.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`)
+			if !errors.Is(err, ErrCheckoutPending) {
+				slog.Error("success page: failed to provision checkout", "session_id", s.ID, "error", err)
+			}
+			show(messagePage, checkoutMessage{Title: "Payment received!", Text: "Your credits are being added. Refresh this page in a minute.", Help: "If this message stays, email"})
 			return
 		}
-
-		if err := keyPage.Execute(w, res); err != nil {
-			slog.Error("success page: render failed", "session_id", s.ID, "error", err)
+		if !res.Created {
+			show(messagePage, checkoutMessage{Title: "Payment received!", Text: fmt.Sprintf("%d credits were added to your existing key. Its balance is now %d credits.", credits, res.Balance), Help: "Questions? Email"})
+			return
 		}
+		first, err := store.ClaimKeyDisplay(s.ID)
+		if err != nil {
+			slog.Error("success page: failed to claim key display", "session_id", s.ID, "error", err)
+			show(messagePage, checkoutMessage{Title: "Payment received!", Text: "Your key is ready but could not be shown. Refresh this page in a minute.", Help: "If this message stays, email"})
+			return
+		}
+		if !first {
+			show(messagePage, checkoutMessage{Title: "Key already shown", Text: "This purchase created an API key, which was shown once when this page first opened.", Help: "If you did not save it, email"})
+			return
+		}
+		show(keyPage, res)
 	}
 }
 
@@ -292,14 +334,6 @@ func SuccessHandler(store *CreditStore) http.HandlerFunc {
 func CancelHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html><head><title>Gemot — Cancelled</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">Purchase cancelled</h1>
-<p style="color:#64748b;margin-bottom:1rem;">No charges were made.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`)
+		_ = messagePage.Execute(w, checkoutMessage{Title: "Purchase cancelled", Text: "No charges were made."})
 	}
 }

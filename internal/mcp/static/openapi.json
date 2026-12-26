@@ -320,12 +320,31 @@
       "get": {
         "operationId": "createCheckoutSession",
         "summary": "Purchase a credit pack via Stripe Checkout",
-        "description": "Redirects to a Stripe Checkout session. On success, a new gmt_ API key is generated and shown once.",
-        "security": [],
+        "description": "Redirects to a Stripe Checkout session. Without a key, the purchase creates a new gmt_ API key and shows it once. With a key in the Authorization header, it adds credits to that key.",
+        "security": [ {}, { "bearerAuth": [] } ],
         "parameters": [ { "name": "pack", "in": "query", "required": true, "schema": { "type": "string", "enum": ["Starter", "Standard", "Pro"] } } ],
         "responses": {
           "303": { "description": "Redirect to Stripe Checkout." },
-          "400": { "description": "Invalid pack.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+          "400": { "description": "Invalid pack.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "401": { "description": "The key sent is not a valid, active API key. Nothing is charged.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
+        }
+      },
+      "post": {
+        "operationId": "createCheckoutSessionForKey",
+        "summary": "Add credits to an existing key via Stripe Checkout",
+        "description": "The same as GET, with the key in the form body instead of a header.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": { "application/x-www-form-urlencoded": { "schema": { "type": "object", "properties": {
+            "pack": { "type": "string", "enum": ["Starter", "Standard", "Pro"] },
+            "api_key": { "type": "string", "description": "The gmt_ API key to add credits to." }
+          }, "required": ["pack", "api_key"] } } }
+        },
+        "responses": {
+          "303": { "description": "Redirect to Stripe Checkout." },
+          "400": { "description": "Invalid pack.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "401": { "description": "The key sent is not a valid, active API key. Nothing is charged.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
         }
       }
     },

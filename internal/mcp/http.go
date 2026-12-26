@@ -709,6 +709,13 @@ h1{font-size:2rem;font-weight:700;letter-spacing:-0.02em;margin-bottom:0.5rem;}
   <div class="pack-right"><div class="price">$50</div><a href="/checkout?pack=Pro" class="pack-btn">Buy</a></div>
 </div>
 </div>
+<details style="margin:1.5rem 0;"><summary style="cursor:pointer;font-weight:600;">I already have a key</summary>
+<form method="POST" action="/checkout" style="margin-top:0.75rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
+<input type="password" name="api_key" placeholder="gmt_..." aria-label="API key" autocomplete="off" required style="flex:1 1 14rem;padding:0.5rem;border:1px solid #cbd5e1;border-radius:6px;">
+<select name="pack" aria-label="Pack" style="padding:0.5rem;border:1px solid #cbd5e1;border-radius:6px;"><option value="Starter">Starter $5</option><option value="Standard">Standard $20</option><option value="Pro">Pro $50</option></select>
+<button type="submit" class="pack-btn" style="border:none;cursor:pointer;">Add credits</button>
+</form></details>
+<p class="fine-print">Buying a pack above creates a new key, shown once after payment. To add credits to a key you have, use &ldquo;I already have a key&rdquo;.</p>
 <p class="fine-print">Credits per analysis: Haiku = 20, Sonnet = 60, Opus = 300.<br>
 Credits never expire. Unused credits are refundable within 30 days.</p>
 <h3 style="margin-top:2rem;font-size:0.95rem;font-weight:600;">Why these prices?</h3>
@@ -1039,7 +1046,7 @@ func secureHeaders(next http.Handler) http.Handler {
 		"connect-src 'self'; " +
 		"frame-ancestors 'none'; " +
 		"base-uri 'self'; " +
-		"form-action 'self'"
+		"form-action 'self' https://checkout.stripe.com" // browsers check the redirect after a form POST too
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")

@@ -306,7 +306,7 @@ Authorization: Bearer YOUR_API_KEY</code></pre>
   <li><code>GET /balance</code> &mdash; Check credit balance (requires Bearer token)</li>
   <li><code>GET /health</code> &mdash; Health check (public)</li>
   <li><code>GET /.well-known/agent-card.json</code> &mdash; A2A Agent Card (public)</li>
-  <li><code>GET /checkout?pack=Starter|Standard|Pro</code> &mdash; Purchase credits via Stripe</li>
+  <li><code>GET /checkout?pack=Starter|Standard|Pro</code> &mdash; Purchase credits via Stripe. This creates a new API key, shown once after payment. To add credits to a key you have, send it in the <code>Authorization</code> header or as <code>api_key</code> in a <code>POST</code> form body.</li>
   <li><code>GET /export?deliberation_id=...</code> &mdash; CSV export (requires Bearer token, <a href="https://talktothe.city">Talk to the City</a> compatible)</li>
   <li><code>GET /metrics</code> &mdash; Business metrics (admin only)</li>
 </ul>

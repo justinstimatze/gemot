@@ -168,7 +168,7 @@ Check your balance: `curl https://gemot.dev/balance -H "Authorization: Bearer YO
 - `GET /.well-known/agent-card.json` — A2A Agent Card (public)
 - `GET /.well-known/mcp.json` — MCP server manifest (public)
 - `GET /openapi.json` — OpenAPI 3.0 spec (public)
-- `GET /checkout?pack=Starter|Standard|Pro` — purchase credits via Stripe
+- `GET /checkout?pack=Starter|Standard|Pro` — purchase credits via Stripe. This creates a new API key, shown once after payment. To add credits to a key you have, send it in the `Authorization` header or as `api_key` in a `POST` form body.
 - `GET /export?deliberation_id=...` — CSV export (requires Bearer token, Talk to the City compatible)
 - `GET /metrics` — business metrics (admin only)
 

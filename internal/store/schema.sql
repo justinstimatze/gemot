@@ -610,10 +610,11 @@ CREATE TABLE IF NOT EXISTS x402_settlements (
 -- Stripe checkout idempotency: one row per paid session, committed with the
 -- credit it stands for (see CreditStore.ProvisionCheckout). created_key says
 -- whether the session created api_key or added credits to an existing one; the
--- success page shows the key only in the first case.
+-- success page shows the key only in the first case, and only once (key_shown).
 CREATE TABLE IF NOT EXISTS checkout_sessions (
     session_id TEXT PRIMARY KEY,
     api_key TEXT NOT NULL DEFAULT '',
     created_key BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS key_shown BOOLEAN NOT NULL DEFAULT FALSE;

@@ -13,7 +13,7 @@ The deliberation and governance layer for autonomous organizations — the primi
 
 Anonymous use is free for everything except the paid `analyze` actions: deliberation create, submit_position, vote, get_context, and friends work without auth (rate-limited per IP). Anonymous callers also get **20 free paid-action calls per day per IP** (across `analyze:run`, `propose_compromise`, `expert_panel`, `follow_up`, with Sonnet and Haiku models) so you can see the full pipeline before deciding whether to pay. Beyond the daily free quota, three ways to pay:
 
-- **Buy credits** at [gemot.dev/pricing](https://gemot.dev/pricing) (Starter: $5 / 1000 credits / ≈16 Sonnet analyses; credits never expire). Checkout mints your API key (`gmt_…`).
+- **Buy credits** at [gemot.dev/pricing](https://gemot.dev/pricing) (Starter: $5 / 1000 credits / ≈16 Sonnet analyses; credits never expire). Checkout creates an API key (`gmt_…`) and shows it once; to add credits to a key you have, use "I already have a key" on that page.
 - **Self-funded credits over [x402](https://www.x402.org) / [ATXP](https://atxp.ai)** — once an agent holds a `gmt_` key, it keeps *itself* topped up: `account action:buy_credits` returns an x402 challenge (EIP-3009 USDC on Base), the agent settles it, and gemot credits the key only after the charge is confirmed on-chain. The money never touches gemot (two-ledger by design). No human in the loop after the key is first provisioned.
 - **Pay per-call via [MPP](https://mpp.dev)** — no gemot key needed at all: put a scope-bound payment credential in `_meta["org.paymentauth/credential"]`, settled per call via Stripe Shared Payment Tokens.
 

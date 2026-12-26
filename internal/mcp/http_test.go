@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"database/sql"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -39,5 +40,21 @@ func TestRunHTTPNeedsASecretWithADatabase(t *testing.T) {
 				t.Errorf("refused=%v (err %v), want %v", refused, err, tc.refused)
 			}
 		})
+	}
+}
+
+// The top-up form posts to /checkout, which redirects to Stripe, and browsers
+// hold that redirect to form-action as well.
+func TestPricingPageCanPostAKeyToCheckout(t *testing.T) {
+	f := newMatrixFixture(t)
+	rec := httptest.NewRecorder()
+	secureHeaders(f.serve()).ServeHTTP(rec, httptest.NewRequest("GET", "/pricing", nil))
+	for _, want := range []string{`<form method="POST" action="/checkout"`, `name="api_key"`, `name="pack"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("pricing page has no %s", want)
+		}
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' https://checkout.stripe.com") {
+		t.Errorf("CSP blocks the redirect to Stripe: %s", csp)
 	}
 }

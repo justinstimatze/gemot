@@ -71,20 +71,43 @@ type CheckoutResult struct {
 	Applied bool // this call added the credits (false: an earlier call already had)
 }
 
-// ErrKeyExists means a checkout was not applied because its email already has a key.
-var ErrKeyExists = errors.New("an api key already exists for this email")
+// ErrCheckoutPending means a paid checkout has not been applied yet.
+var ErrCheckoutPending = errors.New("checkout not applied yet")
+
+const checkoutResultSQL = `SELECT k.key, k.credits_remaining, c.created_key FROM checkout_sessions c JOIN api_keys k ON k.key = c.api_key WHERE c.session_id = $1`
+
+// CheckoutOutcome returns what a session did, or ErrCheckoutPending.
+func (s *CreditStore) CheckoutOutcome(sessionID string) (CheckoutResult, error) {
+	var res CheckoutResult
+	err := s.db.QueryRow(checkoutResultSQL, sessionID).Scan(&res.Key, &res.Balance, &res.Created)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrCheckoutPending
+	}
+	return res, err
+}
+
+// ClaimKeyDisplay reports whether the caller may show the key this session
+// created. It returns true once per session.
+func (s *CreditStore) ClaimKeyDisplay(sessionID string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE checkout_sessions SET key_shown = TRUE WHERE session_id = $1 AND created_key AND NOT key_shown`, sessionID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
 
 // ProvisionCheckout applies a paid checkout session exactly once, however often
-// and from wherever it is called. The credits go to the newest key for email,
-// or to a new key if there is none. With createOnly it returns ErrKeyExists
-// instead of adding credits to an existing key.
+// and from wherever it is called. The credits go to the key whose KeyID is
+// keyRef, or to a new key when keyRef is empty. The email is only stored as the
+// contact for a new key; it never selects one.
 //
 // The checkout_sessions row and the balance change commit together, and its
 // primary key makes the webhook and the success page take turns.
-func (s *CreditStore) ProvisionCheckout(sessionID, email, stripeCustomerID string, credits int, createOnly bool) (CheckoutResult, error) {
+func (s *CreditStore) ProvisionCheckout(sessionID, keyRef, email, stripeCustomerID string, credits int) (CheckoutResult, error) {
 	var res CheckoutResult
-	if sessionID == "" || email == "" || credits <= 0 {
-		return res, fmt.Errorf("checkout needs a session ID, an email and credits")
+	if sessionID == "" || credits <= 0 {
+		return res, fmt.Errorf("checkout needs a session ID and credits")
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -97,10 +120,7 @@ func (s *CreditStore) ProvisionCheckout(sessionID, email, stripeCustomerID strin
 		return res, err
 	}
 	if n, _ := ins.RowsAffected(); n == 0 {
-		err := tx.QueryRow(
-			`SELECT k.key, k.credits_remaining, c.created_key FROM checkout_sessions c JOIN api_keys k ON k.key = c.api_key WHERE c.session_id = $1`,
-			sessionID,
-		).Scan(&res.Key, &res.Balance, &res.Created)
+		err := tx.QueryRow(checkoutResultSQL, sessionID).Scan(&res.Key, &res.Balance, &res.Created)
 		return res, err
 	}
 
@@ -112,9 +132,7 @@ func (s *CreditStore) ProvisionCheckout(sessionID, email, stripeCustomerID strin
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		res.Applied = true
-		err = tx.QueryRow(`SELECT key FROM api_keys WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&res.Key)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		if keyRef == "" {
 			res.Created = true
 			res.Balance = credits
 			if res.Key, err = RandomKey("gmt_"); err != nil {
@@ -124,13 +142,15 @@ func (s *CreditStore) ProvisionCheckout(sessionID, email, stripeCustomerID strin
 				`INSERT INTO api_keys (key, email, credits_remaining, stripe_customer_id, stripe_session_id, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
 				res.Key, email, credits, stripeCustomerID, sessionID, time.Now().UTC(),
 			)
-		case err == nil && createOnly:
-			return CheckoutResult{}, ErrKeyExists
-		case err == nil:
+		} else {
+			// The same hash as KeyID, computed by Postgres.
 			err = tx.QueryRow(
-				`UPDATE api_keys SET credits_remaining = credits_remaining + $1 WHERE key = $2 RETURNING credits_remaining`,
-				credits, res.Key,
-			).Scan(&res.Balance)
+				`UPDATE api_keys SET credits_remaining = credits_remaining + $1 WHERE left(encode(sha256(convert_to(key, 'UTF8')), 'hex'), 16) = $2 RETURNING key, credits_remaining`,
+				credits, keyRef,
+			).Scan(&res.Key, &res.Balance)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = fmt.Errorf("no api key with ID %s", keyRef)
+			}
 		}
 		if err != nil {
 			return CheckoutResult{}, err

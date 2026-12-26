@@ -37,6 +37,7 @@
   <div class="key-value" id="api-key">{{.Key}}</div>
   <button class="copy-btn" onclick="copyKey()">Copy</button>
 </div>
+<p><strong>Save this key now.</strong> It is shown only this once.</p>
 
 <div class="credits">{{.Balance}} credits</div>
 
@@ -61,7 +62,7 @@
 <div class="snippet"><div class="snippet-label">curl</div><pre>curl https://gemot.dev/balance -H "Authorization: Bearer {{.Key}}"</pre></div>
 
 <div class="footer">
-  <p>Need more credits? <a href="/pricing">Buy more</a></p>
+  <p>Need more credits? <a href="/pricing">Buy more</a> with this key.</p>
   <p>Questions? <a href="mailto:justin@gemot.dev">justin@gemot.dev</a> · <a href="https://github.com/justinstimatze/gemot">GitHub</a></p>
 </div>
 
