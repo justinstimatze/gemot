@@ -46,12 +46,66 @@ type tryCodeData struct {
 // nonce cache, /metrics counters); pass nil in demo mode to skip those
 // components. backend itself is always non-nil.
 func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backend, db *sql.DB, addr string, minter *principal.Minter) error {
+	mux, err := newHTTPMux(ctx, svc, backend, db, minter)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(logWriter, "gemot: listening on %s\n", addr)
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           secureHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      300 * time.Second, // generous for SSE streaming
+		IdleTimeout:       10 * time.Minute,  // match WriteTimeout for long SSE analyses
+		MaxHeaderBytes:    1 << 20,           // 1MB
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- httpServer.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		// Notify SSE clients before shutting down HTTP server (so they receive the event)
+		if eb := svc.Events(); eb != nil {
+			eb.Shutdown()
+		}
+		// Allow up to 10 minutes for in-flight requests (analysis, expert panels) to complete.
+		// Fly.io drain_timeout should match this value in fly.toml.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		return httpServer.Shutdown(shutdownCtx)
+	}
+}
+
+// routeMux is an http.ServeMux that remembers its patterns, so the access
+// matrix test fails when a route is added without being listed there.
+type routeMux struct {
+	*http.ServeMux
+	patterns []string
+}
+
+func (m *routeMux) Handle(pattern string, h http.Handler) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.Handle(pattern, h)
+}
+
+func (m *routeMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.Handle(pattern, http.HandlerFunc(h))
+}
+
+// newHTTPMux wires every HTTP route. See RunHTTP for the parameters.
+func newHTTPMux(ctx context.Context, svc *deliberation.Service, backend store.Backend, db *sql.DB, minter *principal.Minter) (*routeMux, error) {
 	// Without a secret every caller is admin. That is fine for the in-memory
 	// demo, not for a database that outlives the process.
 	apiSecret := os.Getenv("GEMOT_API_SECRET")
 	demoMode := db == nil
 	if !demoMode && strings.TrimSpace(apiSecret) == "" {
-		return errors.New("DATABASE_URL is set but GEMOT_API_SECRET is empty, which would make every caller an admin: set GEMOT_API_SECRET (e.g. `openssl rand -hex 32`), or unset DATABASE_URL to run the in-memory demo")
+		return nil, errors.New("DATABASE_URL is set but GEMOT_API_SECRET is empty, which would make every caller an admin: set GEMOT_API_SECRET (e.g. `openssl rand -hex 32`), or unset DATABASE_URL to run the in-memory demo")
 	}
 
 	// Fail-fast template + static-asset checks. If an embed is missing
@@ -59,19 +113,19 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 	// than on the first /try/<code> request in production.
 	tryCodeTmpl, err := template.ParseFS(staticFS, "static/try-code.html")
 	if err != nil {
-		return fmt.Errorf("parsing try-code.html template: %w", err)
+		return nil, fmt.Errorf("parsing try-code.html template: %w", err)
 	}
 	tryFormBody, err := staticFS.ReadFile("static/try-form.html")
 	if err != nil {
-		return fmt.Errorf("reading try-form.html: %w", err)
+		return nil, fmt.Errorf("reading try-form.html: %w", err)
 	}
 	oauthAuthorizeTmpl, err := template.ParseFS(staticFS, "static/oauth-authorize.html")
 	if err != nil {
-		return fmt.Errorf("parsing oauth-authorize.html template: %w", err)
+		return nil, fmt.Errorf("parsing oauth-authorize.html template: %w", err)
 	}
 	oauthApprovedTmpl, err := template.ParseFS(staticFS, "static/oauth-approved.html")
 	if err != nil {
-		return fmt.Errorf("parsing oauth-approved.html template: %w", err)
+		return nil, fmt.Errorf("parsing oauth-approved.html template: %w", err)
 	}
 
 	// Initialize credit store. In demo mode (no SQL DB) it stays nil and
@@ -82,7 +136,7 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 	if !demoMode {
 		creditStore, err = payments.NewCreditStore(db)
 		if err != nil {
-			return fmt.Errorf("initializing credit store: %w", err)
+			return nil, fmt.Errorf("initializing credit store: %w", err)
 		}
 	}
 
@@ -145,7 +199,7 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 	if merchantID, token := os.Getenv("GEMOT_ATXP_MERCHANT_ID"), os.Getenv("GEMOT_ATXP_CONNECTION_TOKEN"); merchantID != "" {
 		policy, err := payments.NewPayerPolicy(nil, 20000 /* $200/day */, 500 /* settles/day */, 24*time.Hour)
 		if err != nil {
-			return fmt.Errorf("configuring buy_credits payer policy: %w", err)
+			return nil, fmt.Errorf("configuring buy_credits payer policy: %w", err)
 		}
 		// PayeeName is the DCR client_name registered with the ATXP auth
 		// server. chit's default Store is in-memory, so a client_secret does
@@ -169,7 +223,7 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 			DB: db,
 		})
 		if err != nil {
-			return fmt.Errorf("configuring buy_credits x402 gate: %w", err)
+			return nil, fmt.Errorf("configuring buy_credits x402 gate: %w", err)
 		}
 		creditGate = g
 		slog.Info("account:buy_credits enabled (ATXP x402 gate)", "merchant", merchantID)
@@ -239,7 +293,7 @@ func RunHTTP(ctx context.Context, svc *deliberation.Service, backend store.Backe
 		baseURL = "https://gemot.dev"
 	}
 
-	mux := http.NewServeMux()
+	mux := &routeMux{ServeMux: http.NewServeMux()}
 
 	// Shared rate limiter for public/semi-public endpoints (30 req/min per key)
 	endpointLimiter := payments.NewRateLimiter(ctx, 30, time.Minute)
@@ -959,6 +1013,10 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		negotiateContent(w, r, indexHTML, indexMD)
 	})
 
+	return mux, nil
+}
+
+func secureHeaders(next http.Handler) http.Handler {
 	// Security headers for all responses. CSP uses 'unsafe-inline' for
 	// both scripts and styles because the landing page + /try HTML have
 	// inline onclick handlers and inline <style>. Fonts.googleapis /
@@ -975,7 +1033,7 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		"frame-ancestors 'none'; " +
 		"base-uri 'self'; " +
 		"form-action 'self'"
-	secureHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -985,39 +1043,8 @@ Credits never expire. Unused credits are refundable within 30 days.</p>
 		// every response so a client can detect drift without URL-path
 		// versioning. Independent of the software release version.
 		w.Header().Set("Gemot-Version", APIVersion)
-		mux.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
-
-	_, _ = fmt.Fprintf(logWriter, "gemot: listening on %s\n", addr)
-	httpServer := &http.Server{
-		Addr:              addr,
-		Handler:           secureHandler,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      300 * time.Second, // generous for SSE streaming
-		IdleTimeout:       10 * time.Minute,  // match WriteTimeout for long SSE analyses
-		MaxHeaderBytes:    1 << 20,           // 1MB
-	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- httpServer.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		// Notify SSE clients before shutting down HTTP server (so they receive the event)
-		if eb := svc.Events(); eb != nil {
-			eb.Shutdown()
-		}
-		// Allow up to 10 minutes for in-flight requests (analysis, expert panels) to complete.
-		// Fly.io drain_timeout should match this value in fly.toml.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		return httpServer.Shutdown(shutdownCtx)
-	}
 }
 
 // syncWriter wraps an http.ResponseWriter with a mutex for safe concurrent writes.
