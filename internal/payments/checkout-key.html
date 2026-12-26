@@ -1,0 +1,79 @@
+<!DOCTYPE html><html><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemot — Your API Key</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:#fafaf8;color:#0f172a;line-height:1.6;}
+  .container{max-width:640px;margin:0 auto;padding:3rem 1.5rem;}
+  a{color:#4f46e5;text-decoration:none;} a:hover{color:#4338ca;}
+  code{font-family:'SF Mono',Monaco,'Cascadia Code',monospace;font-size:0.85em;background:#f1f5f9;padding:0.15rem 0.4rem;border-radius:4px;color:#334155;}
+  h1{font-size:1.8rem;font-weight:700;color:#059669;margin-bottom:1.5rem;}
+  .key-box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:1.25rem;margin:1.5rem 0;position:relative;}
+  .key-label{font-size:0.7rem;text-transform:uppercase;letter-spacing:0.08em;color:#94a3b8;margin-bottom:0.5rem;font-weight:600;}
+  .key-value{font-family:'SF Mono',Monaco,'Cascadia Code',monospace;font-size:0.85rem;color:#0f172a;word-break:break-all;line-height:1.4;}
+  .copy-btn{position:absolute;top:1rem;right:1rem;background:#4f46e5;color:#fff;border:none;padding:0.4rem 0.8rem;border-radius:6px;font-size:0.8rem;font-weight:600;cursor:pointer;transition:background 0.15s;}
+  .copy-btn:hover{background:#4338ca;}
+  .copy-btn.copied{background:#059669;}
+  .credits{display:inline-block;background:#ecfdf5;color:#047857;padding:0.3rem 0.8rem;border-radius:999px;font-size:0.85rem;font-weight:600;margin:0.5rem 0;border:1px solid #bbf7d0;}
+  .snippet{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:1rem;margin:0.75rem 0;font-size:0.8rem;overflow-x:auto;}
+  .snippet-label{font-size:0.65rem;text-transform:uppercase;letter-spacing:0.06em;color:#94a3b8;margin-bottom:0.25rem;font-weight:600;}
+  .snippet pre{font-family:'SF Mono',Monaco,monospace;color:#334155;white-space:pre-wrap;word-break:break-all;}
+  h2{font-size:1.1rem;font-weight:600;color:#0f172a;margin:2rem 0 0.75rem;}
+  .step{display:flex;gap:0.75rem;margin:0.5rem 0;align-items:flex-start;}
+  .step-num{background:#eef2ff;color:#4f46e5;width:1.5rem;height:1.5rem;border-radius:50%;font-size:0.75rem;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:0.1rem;}
+  .step-text{color:#475569;font-size:0.9rem;}
+  .footer{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:0.8rem;}
+</style>
+</head><body>
+<div class="container">
+
+<h1>You're in.</h1>
+
+<div class="key-box">
+  <div class="key-label">Your API Key</div>
+  <div class="key-value" id="api-key">{{.Key}}</div>
+  <button class="copy-btn" onclick="copyKey()">Copy</button>
+</div>
+
+<div class="credits">{{.Balance}} credits</div>
+
+<h2>Quick start</h2>
+
+<div class="step"><div class="step-num">1</div><div class="step-text">Add to your agent's MCP config:</div></div>
+<div class="snippet"><div class="snippet-label">Claude Code .mcp.json</div><pre>{
+  "mcpServers": {
+    "gemot": {
+      "type": "http",
+      "url": "https://gemot.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer {{.Key}}"
+      }
+    }
+  }
+}</pre></div>
+
+<div class="step"><div class="step-num">2</div><div class="step-text">Your agent can now call gemot's seven grouped tools: <code>deliberation</code>, <code>participate</code>, <code>analyze</code>, <code>decide</code>, <code>coordinate</code>, <code>admin</code>, <code>account</code>. Full reference at <a href="/docs">/docs</a>.</div></div>
+
+<div class="step"><div class="step-num">3</div><div class="step-text">Each <code>analyze</code> call costs 60 credits (Sonnet) or 300 credits (Opus). Check your balance anytime:</div></div>
+<div class="snippet"><div class="snippet-label">curl</div><pre>curl https://gemot.dev/balance -H "Authorization: Bearer {{.Key}}"</pre></div>
+
+<div class="footer">
+  <p>Need more credits? <a href="/pricing">Buy more</a></p>
+  <p>Questions? <a href="mailto:justin@gemot.dev">justin@gemot.dev</a> · <a href="https://github.com/justinstimatze/gemot">GitHub</a></p>
+</div>
+
+</div>
+<script>
+function copyKey(){
+  const key=document.getElementById('api-key').textContent;
+  navigator.clipboard.writeText(key).then(()=>{
+    const btn=document.querySelector('.copy-btn');
+    btn.textContent='Copied!';btn.classList.add('copied');
+    setTimeout(()=>{btn.textContent='Copy';btn.classList.remove('copied');},2000);
+  });
+}
+</script>
+</body></html>
