@@ -84,42 +84,59 @@ on:
 jobs:
   review:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GEMOT_KEY: ${{ secrets.GEMOT_REVIEW_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      # Pull requests from forks and Dependabot don't get the secret.
+      - name: Skip without a key
+        if: env.GEMOT_KEY == ''
+        run: echo "::notice::Gemot review skipped, the GEMOT_REVIEW_KEY secret is not set."
+
+      - uses: actions/checkout@v6
+        if: env.GEMOT_KEY != ''
         with:
           fetch-depth: 0
 
       - name: Get PR diff
-        id: diff
-        run: |
-          DIFF=$(git diff origin/${{ github.base_ref }}...HEAD | head -c 50000)
-          echo "diff<<EOF" >> $GITHUB_OUTPUT
-          echo "$DIFF" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+        if: env.GEMOT_KEY != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git diff "origin/$BASE_REF"...HEAD > /tmp/pr-diff.txt
 
       - name: Create deliberation
+        if: env.GEMOT_KEY != ''
         id: create
         env:
-          GEMOT_KEY: ${{ secrets.GEMOT_REVIEW_KEY }}
+          # The author writes the title. Pass it through env, never put
+          # ${{ }} with it inside run: a title could then run as a command.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUM: ${{ github.event.pull_request.number }}
         run: |
-          RESULT=$(curl -s https://gemot.dev/a2a -X POST \
+          BODY=$(jq -n --arg topic "PR #$PR_NUM: $PR_TITLE" '{
+            jsonrpc: "2.0",
+            id: 1,
+            method: "gemot/deliberation",
+            params: {
+              action: "create",
+              topic: $topic,
+              description: "Review of PR changes. Diff summary follows.",
+              template: "review",
+              type: "reasoning",
+              visibility: "private",
+              max_participants: 10
+            }
+          }')
+          RESULT=$(curl -sSf --max-time 60 https://gemot.dev/a2a -X POST \
             -H "Authorization: Bearer $GEMOT_KEY" \
             -H "Content-Type: application/json" \
-            -d '{
-              "jsonrpc": "2.0",
-              "id": 1,
-              "method": "gemot/deliberation",
-              "params": {
-                "action": "create",
-                "topic": "PR #${{ github.event.pull_request.number }}: ${{ github.event.pull_request.title }}",
-                "description": "Review of PR changes. Diff summary follows.",
-                "template": "review",
-                "type": "reasoning",
-                "visibility": "private",
-                "max_participants": 10
-              }
-            }')
-          echo "delib_id=$(echo $RESULT | jq -r '.result.deliberation_id')" >> $GITHUB_OUTPUT
+            -d "$BODY")
+          # Errors arrive as HTTP 200 with an error body, so check for the id.
+          DELIB_ID=$(jq -er '.result.deliberation_id' <<< "$RESULT") || {
+            echo "::error::$(jq -r '.error.message // "no deliberation_id"' <<< "$RESULT")"
+            exit 1
+          }
+          echo "delib_id=$DELIB_ID" >> "$GITHUB_OUTPUT"
 
       # ... submit positions from review agents, vote, analyze
       # See .github/workflows/gemot-review.yml for the full implementation
