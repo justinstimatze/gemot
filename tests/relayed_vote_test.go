@@ -81,7 +81,7 @@ func TestGetVoteStateSelfScopedWithRelayedFlag(t *testing.T) {
 
 	// keyID "" is admin/dev, so CheckAccess passes; agent scoping is a no-op
 	// here since votes were stored under bare ids.
-	bob, err := mcp.CoreGetVoteState(ctx, svc, d.ID, "bob", "")
+	bob, err := mcp.CoreGetVoteState(adminCtx(), svc, d.ID, "bob", "")
 	if err != nil {
 		t.Fatalf("CoreGetVoteState: %v", err)
 	}

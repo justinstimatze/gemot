@@ -536,7 +536,7 @@ func TestSetTemplateReplacesRules(t *testing.T) {
 	}
 
 	// Switch to assembly (min_participants: 3)
-	err = svc.SetTemplate(context.Background(), d.ID, "assembly", "")
+	err = svc.SetTemplate(deliberation.WithAdmin(context.Background()), d.ID, "assembly", "")
 	if err != nil {
 		t.Fatalf("set_template: %v", err)
 	}

@@ -195,6 +195,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
     deliberation_id TEXT DEFAULT '',
     agent_id TEXT DEFAULT ''
 );
+-- Reads of non-public deliberations are rows whose method is
+-- "read:<endpoint>:<tool>:<action>", kept for 90 days (see PurgeReadLog).
+CREATE INDEX IF NOT EXISTS idx_audit_log_reads ON audit_log(timestamp) WHERE method LIKE 'read:%';
 
 CREATE TABLE IF NOT EXISTS context_access (
     deliberation_id TEXT NOT NULL,
@@ -603,3 +606,15 @@ CREATE TABLE IF NOT EXISTS x402_settlements (
     credits INTEGER NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Stripe checkout idempotency: one row per paid session, committed with the
+-- credit it stands for (see CreditStore.ProvisionCheckout). created_key says
+-- whether the session created api_key or added credits to an existing one; the
+-- success page shows the key only in the first case, and only once (key_shown).
+CREATE TABLE IF NOT EXISTS checkout_sessions (
+    session_id TEXT PRIMARY KEY,
+    api_key TEXT NOT NULL DEFAULT '',
+    created_key BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS key_shown BOOLEAN NOT NULL DEFAULT FALSE;

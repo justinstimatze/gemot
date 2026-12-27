@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -52,7 +53,7 @@ type server struct {
 }
 
 // RunAnalysisAsync starts an analysis in a background goroutine with proper
-// context management, credit refunding on failure, and job tracking.
+// context management, credit refunding on failure (not on cancel), and job tracking.
 // Shared between MCP and A2A handlers to avoid divergent code paths.
 func RunAnalysisAsync(svc *deliberation.Service, db store.Backend, credits *payments.CreditStore, deliberationID, model, apiKey string, creditCost int, opts ...func(context.Context) context.Context) {
 	analyzeCtx, analyzeCancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -96,7 +97,9 @@ func RunAnalysisAsync(svc *deliberation.Service, db store.Backend, credits *paym
 		}()
 		result, err := svc.Analyze(analyzeCtx, deliberationID)
 		if err != nil {
-			if apiKey != "" && creditCost > 0 && credits != nil {
+			// A cancelled run has already used model calls, so it is not refunded.
+			cancelled := errors.Is(err, deliberation.ErrAnalysisCancelled)
+			if !cancelled && apiKey != "" && creditCost > 0 && credits != nil {
 				_, _ = credits.AddCredits(apiKey, creditCost)
 			}
 			if db != nil && jobID != "" {
@@ -128,6 +131,39 @@ func (s *server) audit(ctx context.Context, method, deliberationID, agentID stri
 // Version is the current gemot release version.
 const Version = "0.13.1"
 
+// writeOnly lists the actions that return nothing from the deliberation they
+// change. The read log leaves them out; any action not listed is logged.
+var writeOnly = map[string]bool{
+	"deliberation:delete": true, "deliberation:set_template": true, "deliberation:set_group": true,
+	"participate:submit_position": true, "participate:publish_position": true, "participate:vote": true, "participate:withdraw": true,
+	"analyze:update_result": true, "analyze:cancel": true, "analyze:challenge": true, "analyze:dispute_crux": true,
+	"decide:commit": true, "decide:fulfill": true, "decide:break": true, "decide:record_access": true,
+	"coordinate:delegate": true, "coordinate:invite": true, "coordinate:generate_join_code": true,
+}
+
+func withReadScope(ctx context.Context, keyID, endpoint, tool, action string) context.Context {
+	op := tool + ":" + action
+	if writeOnly[op] {
+		return ctx
+	}
+	return deliberation.WithReadScope(ctx, keyID, endpoint+":"+op)
+}
+
+// withToolReadScope names the tool and action of each call for the read log.
+func withToolReadScope(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		if call, ok := req.GetParams().(*sdkmcp.CallToolParamsRaw); ok {
+			var args struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(call.Arguments, &args) // the handler reports bad arguments
+			keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
+			ctx = withReadScope(ctx, keyID, "/mcp", call.Name, args.Action)
+		}
+		return next(ctx, method, req)
+	}
+}
+
 // newServer creates an MCP server with 7 grouped tools.
 func newServer(s *server) *sdkmcp.Server {
 	srv := sdkmcp.NewServer(&sdkmcp.Implementation{
@@ -136,6 +172,7 @@ func newServer(s *server) *sdkmcp.Server {
 	}, &sdkmcp.ServerOptions{
 		Instructions: serverInstructions,
 	})
+	srv.AddReceivingMiddleware(withToolReadScope)
 
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name: "deliberation",
@@ -168,7 +205,7 @@ func newServer(s *server) *sdkmcp.Server {
 		Description: `Analyze disagreements and find common ground. Actions:
 - run: Trigger analysis — extracts cruxes, clusters, consensus (deliberation_id; optional: model)
 - get_result: Get analysis result (deliberation_id; optional: round). While the analysis is running, returns {status:"pending", analysis_status: <stage>} with the current pipeline stage (taxonomy / extracting / crux_detection / clustering) so a single poll loop on this tool replaces calling deliberation action:get for progress.
-- cancel: Cancel in-progress analysis (deliberation_id)
+- cancel: Cancel in-progress analysis (deliberation_id; creator only)
 - propose_compromise: Generate a compromise statement (deliberation_id; optional: model)
 - reframe: Restate a position emphasizing common ground (deliberation_id, position_id; optional: model)
 - challenge: Challenge an analysis result (deliberation_id, agent_id, reason)
@@ -218,9 +255,13 @@ func newServer(s *server) *sdkmcp.Server {
 
 // Run starts the MCP server over stdio (for local agent use).
 func Run(ctx context.Context, svc *deliberation.Service) error {
+	return runLocal(ctx, svc, &sdkmcp.StdioTransport{})
+}
+
+// runLocal serves one local, trusted process, so every call is admin.
+func runLocal(ctx context.Context, svc *deliberation.Service, transport sdkmcp.Transport) error {
 	s := &server{svc: svc, shutdown: ctx}
-	srv := newServer(s)
-	return srv.Run(ctx, &sdkmcp.StdioTransport{})
+	return newServer(s).Run(deliberation.WithAdmin(ctx), transport)
 }
 
 // --- Grouped parameter types ---
@@ -422,14 +463,14 @@ func (s *server) handleDeliberation(ctx context.Context, _ *sdkmcp.CallToolReque
 		return jsonResult(deliberations)
 
 	case "list_by_group":
-		delibs, err := CoreListByGroup(ctx, s.svc, args.GroupID, keyID, isAdmin, args.Limit, args.Offset)
+		delibs, err := CoreListByGroup(ctx, s.svc, args.GroupID, keyID, args.Limit, args.Offset)
 		if err != nil {
 			return errResult(err)
 		}
 		return jsonResult(delibs)
 
 	case "list_by_agent":
-		delibs, err := CoreListByAgent(ctx, s.svc, args.AgentID, keyID, isAdmin, args.Limit, args.Offset)
+		delibs, err := CoreListByAgent(ctx, s.svc, args.AgentID, keyID, args.Limit, args.Offset)
 		if err != nil {
 			return errResult(err)
 		}
@@ -823,7 +864,7 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 		if args.ResultJSON == "" {
 			return errResult(fmt.Errorf("result_json is required"))
 		}
-		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+		if err := s.svc.CheckOwner(ctx, args.DeliberationID, keyID); err != nil {
 			return errResult(err)
 		}
 		var updated deliberation.AnalysisResult
@@ -843,7 +884,7 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 			return errResult(err)
 		}
 		s.audit(ctx, "analyze:cancel", args.DeliberationID, "")
-		return textResult("analysis cancelled — deliberation is open again"), nil, nil
+		return textResult("analysis cancelled — deliberation is open again. Credits for the cancelled run are not refunded."), nil, nil
 
 	case "propose_compromise":
 		if args.DeliberationID == "" {
@@ -976,6 +1017,9 @@ func (s *server) handleAnalyzeTool(ctx context.Context, req *sdkmcp.CallToolRequ
 	case "dispute_crux":
 		if args.DeliberationID == "" || args.AgentID == "" || args.CruxClaim == "" || args.Correction == "" {
 			return errResult(fmt.Errorf("deliberation_id, agent_id, crux_claim, and correction are required"))
+		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
 		}
 		args.AgentID = scopeAgentID(ctx, args.AgentID)
 		d, err := s.svc.DisputeCrux(ctx, args.DeliberationID, args.AgentID, args.CruxClaim, args.Correction)
@@ -1119,6 +1163,9 @@ func (s *server) handleDecide(ctx context.Context, _ *sdkmcp.CallToolRequest, ar
 		if args.DeliberationID == "" || args.AgentID == "" || args.Statement == "" {
 			return errResult(fmt.Errorf("deliberation_id, agent_id, and statement are required"))
 		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
+		}
 		args.AgentID = scopeAgentID(ctx, args.AgentID)
 		c, err := s.svc.Commit(ctx, args.DeliberationID, args.AgentID, args.Statement, args.Conditional)
 		if err != nil {
@@ -1187,10 +1234,15 @@ func (s *server) handleDecide(ctx context.Context, _ *sdkmcp.CallToolRequest, ar
 }
 
 func (s *server) handleCoordinate(ctx context.Context, _ *sdkmcp.CallToolRequest, args coordinateParams) (*sdkmcp.CallToolResult, any, error) {
+	keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
+
 	switch args.Action {
 	case "delegate":
 		if args.DeliberationID == "" || args.FromAgent == "" || args.ToAgent == "" {
 			return errResult(fmt.Errorf("deliberation_id, from_agent, and to_agent are required"))
+		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
 		}
 		args.FromAgent = scopeAgentID(ctx, args.FromAgent)
 		args.ToAgent = scopeAgentID(ctx, args.ToAgent)
@@ -1205,6 +1257,9 @@ func (s *server) handleCoordinate(ctx context.Context, _ *sdkmcp.CallToolRequest
 		if args.DeliberationID == "" || args.InvitedBy == "" || args.InvitedAgent == "" || args.Reason == "" {
 			return errResult(fmt.Errorf("deliberation_id, invited_by, invited_agent, and reason are required"))
 		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
+		}
 		args.InvitedBy = scopeAgentID(ctx, args.InvitedBy)
 		inv, err := s.svc.InviteAgent(ctx, args.DeliberationID, args.InvitedBy, args.InvitedAgent, args.Role, args.Reason)
 		if err != nil {
@@ -1215,6 +1270,9 @@ func (s *server) handleCoordinate(ctx context.Context, _ *sdkmcp.CallToolRequest
 	case "generate_join_code":
 		if args.DeliberationID == "" {
 			return errResult(fmt.Errorf("deliberation_id is required"))
+		}
+		if err := s.svc.CheckAccess(ctx, args.DeliberationID, keyID); err != nil {
+			return errResult(err)
 		}
 		ttl := time.Duration(args.TTLMinutes) * time.Minute
 		if ttl <= 0 {
@@ -1365,14 +1423,14 @@ func coerceVoteValue(v any) (int, error) {
 // --- Helpers ---
 
 // scopeAgentID prefixes an agent ID with the caller's key namespace.
-// Admin callers (no key_id) pass through unscoped.
+// Admin callers pass through unscoped.
 // Colons are stripped from agentID to prevent impersonation of other key namespaces.
 func scopeAgentID(ctx context.Context, agentID string) string {
 	agentID = strings.ReplaceAll(agentID, ":", "_")
-	keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
-	if keyID == "" {
-		return agentID // admin or dev mode — no scoping
+	if deliberation.IsAdmin(ctx) {
+		return agentID // admin, dev mode or stdio — no scoping
 	}
+	keyID, _ := ctx.Value(payments.ContextKeyKeyID{}).(string)
 	return keyID + ":" + agentID
 }
 
@@ -1401,6 +1459,13 @@ func (s *server) gateSandbox(ctx context.Context, scope payments.ChallengeScope,
 	// paid action when running locally without payments wired.
 	if s.sandboxQuota == nil {
 		return nil
+	}
+	// The free tier covers the cheaper models; Opus-priced ones need funding.
+	if payments.CreditCost(scope.Model) >= payments.CostOpus && !deliberation.IsAdmin(ctx) {
+		if s.mppCfg.Enabled {
+			return payments.PaymentRequiredError(s.mppCfg, scope, description)
+		}
+		return fmt.Errorf("model %q is not in the free tier — choose a Sonnet or Haiku model, or fund credits at https://gemot.dev/pricing", scope.Model)
 	}
 	ip, _ := ctx.Value(payments.ContextKeyClientIP{}).(string)
 	if allowed, _ := s.sandboxQuota.Allow(ip); allowed {

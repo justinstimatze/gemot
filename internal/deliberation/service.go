@@ -285,7 +285,7 @@ type Service struct {
 	// Active analysis cancellation: deliberation_id → cancel func.
 	// Used by stuck recovery to kill zombie analysis goroutines.
 	analysisMu     sync.Mutex
-	activeAnalyses map[string]context.CancelFunc
+	activeAnalyses map[string]context.CancelCauseFunc
 
 	// Per-deliberation lock for vote+resolution atomicity.
 	// Prevents concurrent votes from computing conflicting resolutions.
@@ -295,6 +295,7 @@ type Service struct {
 	// Optional audit logger — set via SetAuditLogger after construction.
 	// Logs all write operations at the service layer so nothing bypasses the audit trail.
 	auditFn func(method, deliberationID, agentID string)
+	readFn  func(keyID, op string, deliberationIDs []string) // see readlog.go
 
 	// Verifier for principal delegation credentials backing on_behalf_of.
 	// Defaults in NewService to a LocalVerifier over the agent-key registry;
@@ -328,7 +329,7 @@ func NewService(store Store, analyzer Analyzer) *Service {
 	return &Service{
 		store:           store,
 		analyzer:        analyzer,
-		activeAnalyses:  make(map[string]context.CancelFunc),
+		activeAnalyses:  make(map[string]context.CancelCauseFunc),
 		resolutionLocks: make(map[string]*sync.Mutex),
 		bftEngine:       engine,
 		// Principals register keys in the same identity->key registry agents
@@ -913,8 +914,12 @@ func (s *Service) SetTemplate(ctx context.Context, deliberationID, template, cal
 	if err != nil {
 		return fmt.Errorf("deliberation not found: %w", err)
 	}
-	if d.CreatorKey != "" && d.CreatorKey != callerKeyID {
-		return fmt.Errorf("only the deliberation creator can change the template")
+	check := s.CheckOwner
+	if d.CreatorKey == "" {
+		check = s.CheckAccess // nobody owns it, so access is enough
+	}
+	if err := check(ctx, deliberationID, callerKeyID); err != nil {
+		return err
 	}
 	// Note: template name and rules are updated in two separate DB calls.
 	// If the rules update fails, the template name is set but rules are stale.
@@ -1024,15 +1029,18 @@ func (s *Service) GetLatestAnalysisResult(ctx context.Context, deliberationID st
 }
 
 func (s *Service) ListDeliberations(ctx context.Context, limit, offset int, keyID string) ([]Deliberation, error) {
-	return s.store.ListDeliberations(ctx, limit, offset, keyID)
+	ds, err := s.store.ListDeliberations(ctx, limit, offset, keyID)
+	return s.logListed(ctx, ds, err)
 }
 
 func (s *Service) ListByGroup(ctx context.Context, groupID string, limit, offset int, keyID string) ([]Deliberation, error) {
-	return s.store.ListByGroup(ctx, groupID, limit, offset, keyID)
+	ds, err := s.store.ListByGroup(ctx, groupID, limit, offset, keyID)
+	return s.logListed(ctx, ds, err)
 }
 
 func (s *Service) ListByAgent(ctx context.Context, agentID string, limit, offset int, keyID string) ([]Deliberation, error) {
-	return s.store.ListByAgent(ctx, agentID, limit, offset, keyID)
+	ds, err := s.store.ListByAgent(ctx, agentID, limit, offset, keyID)
+	return s.logListed(ctx, ds, err)
 }
 
 func (s *Service) SetGroupID(ctx context.Context, deliberationID, groupID string) error {
@@ -1660,10 +1668,10 @@ func (s *Service) Analyze(ctx context.Context, deliberationID string) (*Analysis
 	}
 
 	// Register cancellable analysis context
-	analysisCtx, cancelAnalysis := context.WithCancel(analysisCtx)
+	analysisCtx, cancelAnalysis := context.WithCancelCause(analysisCtx)
 	s.analysisMu.Lock()
 	if prev, ok := s.activeAnalyses[deliberationID]; ok {
-		prev() // cancel the previous one
+		prev(nil) // cancel the previous one
 	}
 	s.activeAnalyses[deliberationID] = cancelAnalysis
 	s.analysisMu.Unlock()
@@ -1671,6 +1679,7 @@ func (s *Service) Analyze(ctx context.Context, deliberationID string) (*Analysis
 		s.analysisMu.Lock()
 		delete(s.activeAnalyses, deliberationID)
 		s.analysisMu.Unlock()
+		cancelAnalysis(nil)
 	}()
 
 	s.emit("analysis_started", deliberationID, "", "")
@@ -1689,6 +1698,9 @@ func (s *Service) Analyze(ctx context.Context, deliberationID string) (*Analysis
 	result, err := s.analyzer.Analyze(analysisCtx, positions, votes, agents)
 	if err != nil {
 		resetStatus()
+		if errors.Is(context.Cause(analysisCtx), ErrAnalysisCancelled) {
+			return nil, ErrAnalysisCancelled
+		}
 		return nil, fmt.Errorf("analysis failed: %w", err)
 	}
 
@@ -2108,6 +2120,10 @@ func (s *Service) ReframePosition(ctx context.Context, deliberationID, positionI
 	if err != nil {
 		return "", fmt.Errorf("position not found: %w", err)
 	}
+	// Callers are checked against deliberationID, so the position must be in it.
+	if pos.DeliberationID != deliberationID {
+		return "", fmt.Errorf("position does not belong to this deliberation")
+	}
 
 	// Get other positions for context
 	positions, err := s.store.GetPositions(ctx, deliberationID, nil)
@@ -2304,8 +2320,8 @@ func (s *Service) GetCommitmentByID(ctx context.Context, commitmentID string) (*
 // Both enforce standing themselves rather than trusting the transport to
 // have done it: these are the two writes that move an agent's reputation on
 // someone else's say-so, so the check belongs where it cannot be bypassed
-// by a future caller. keyID is the authenticated key, or "" for admin and
-// dev mode, matching CheckAccess.
+// by a future caller. keyID is the authenticated key; admin and dev mode
+// are recognized from the context, matching CheckAccess.
 func (s *Service) FulfillCommitment(ctx context.Context, commitmentID, verifiedBy, keyID string) error {
 	c, err := s.store.GetCommitmentByID(ctx, commitmentID)
 	if err != nil {
@@ -2418,6 +2434,7 @@ func (s *Service) JoinDeliberation(ctx context.Context, code, agentID string) (s
 	if err != nil {
 		return "", "", err
 	}
+	s.LogRead(ctx, jc.DeliberationID)
 	return jc.DeliberationID, jc.Role, nil
 }
 
@@ -2431,14 +2448,27 @@ func (s *Service) LookupJoinCode(ctx context.Context, code string) (*JoinCode, *
 	if err != nil {
 		return jc, nil, nil
 	}
+	s.LogRead(ctx, d.ID)
 	return jc, d, nil
 }
 
 // CheckAccess verifies that the given key_id has access to the deliberation.
-// Returns nil if access is allowed, error if denied.
+// Returns nil if access is allowed, error if denied. Admin access comes only
+// from the context (see IsAdmin); an empty keyID is denied.
 func (s *Service) CheckAccess(ctx context.Context, deliberationID, keyID string) error {
-	if keyID == "" {
-		return nil // admin or dev mode
+	err := s.checkAccess(ctx, deliberationID, keyID)
+	if err == nil {
+		s.LogRead(ctx, deliberationID)
+	}
+	return err
+}
+
+func (s *Service) checkAccess(ctx context.Context, deliberationID, keyID string) error {
+	if IsAdmin(ctx) {
+		return nil
+	}
+	if err := RequireCaller(ctx, keyID); err != nil {
+		return err
 	}
 	d, err := s.store.GetDeliberation(ctx, deliberationID)
 	if err != nil {
@@ -2465,15 +2495,34 @@ func (s *Service) CheckAccess(ctx context.Context, deliberationID, keyID string)
 	return nil
 }
 
+// CheckOwner verifies that keyID created the deliberation, or that the caller
+// is admin. For actions that change what every participant sees.
+func (s *Service) CheckOwner(ctx context.Context, deliberationID, keyID string) error {
+	if err := s.CheckAccess(ctx, deliberationID, keyID); err != nil || IsAdmin(ctx) {
+		return err
+	}
+	d, err := s.store.GetDeliberation(ctx, deliberationID)
+	if err != nil {
+		return fmt.Errorf("deliberation not found: %w", err)
+	}
+	if d.CreatorKey != keyID {
+		return fmt.Errorf("access denied: only the deliberation creator or admin can do this")
+	}
+	return nil
+}
+
 // CheckParticipant reports whether keyID belongs to an agent that has taken
 // part in the given deliberation. Authenticated agent IDs are scoped as
 // "<keyID>:<name>" (see scopeAgentID), so key ownership is what a
 // participation check can actually assert.
 //
-// An empty keyID is admin or dev mode and passes, matching CheckAccess.
+// Admin callers pass and an empty keyID is denied, matching CheckAccess.
 func (s *Service) CheckParticipant(ctx context.Context, deliberationID, keyID string) error {
-	if keyID == "" {
+	if IsAdmin(ctx) {
 		return nil
+	}
+	if err := RequireCaller(ctx, keyID); err != nil {
+		return err
 	}
 	prefix := keyID + ":"
 	positions, err := s.store.GetPositions(ctx, deliberationID, nil)
@@ -2596,7 +2645,7 @@ func (s *Service) DrainAnalyses(maxWait time.Duration) int {
 	remaining := len(s.activeAnalyses)
 	for id, cancel := range s.activeAnalyses {
 		fmt.Fprintf(os.Stderr, "gemot: cancelling analysis %s (drain timeout)\n", id[:8])
-		cancel()
+		cancel(nil)
 		delete(s.activeAnalyses, id)
 	}
 	s.analysisMu.Unlock()
@@ -2615,6 +2664,10 @@ func (s *Service) ResetAnalyzingStatus(ctx context.Context, deliberationID strin
 	}
 }
 
+// ErrAnalysisCancelled is what Analyze returns when CancelAnalysis stopped it,
+// as opposed to a failure, timeout or shutdown on our side.
+var ErrAnalysisCancelled = errors.New("analysis cancelled on request")
+
 // CancelAnalysis resets a deliberation from "analyzing" back to "open".
 // Returns an error if the deliberation is not currently analyzing.
 func (s *Service) CancelAnalysis(ctx context.Context, deliberationID string) error {
@@ -2628,7 +2681,7 @@ func (s *Service) CancelAnalysis(ctx context.Context, deliberationID string) err
 	// Cancel the active analysis goroutine if running
 	s.analysisMu.Lock()
 	if cancel, ok := s.activeAnalyses[deliberationID]; ok {
-		cancel()
+		cancel(ErrAnalysisCancelled)
 		delete(s.activeAnalyses, deliberationID)
 	}
 	s.analysisMu.Unlock()
@@ -2728,7 +2781,7 @@ func (s *Service) RecoverStuck(ctx context.Context) (int, error) {
 	s.analysisMu.Lock()
 	for _, id := range stuck {
 		if cancel, ok := s.activeAnalyses[id]; ok {
-			cancel()
+			cancel(nil)
 			delete(s.activeAnalyses, id)
 		}
 	}

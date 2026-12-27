@@ -32,7 +32,7 @@ For local development, run the binary over stdio. No API key required:
 
 ### Authentication
 
-Authenticate every request with a Bearer token from https://gemot.dev/pricing. Two paths need no key: the local stdio server, and the free sandbox on gemot.dev — anonymous callers get **20 paid-action calls per day per IP** (see Credits below), and free actions are unmetered. Admin keys, set with `GEMOT_API_SECRET`, skip rate limits and credit checks.
+Authenticate every request with a Bearer token from https://gemot.dev/pricing. Two paths need no key: the local stdio server, and the free sandbox on gemot.dev — anonymous callers get **20 paid-action calls per day per IP** with Sonnet or Haiku models (see Credits below), and free actions are unmetered. Admin keys, set with `GEMOT_API_SECRET`, skip rate limits and credit checks.
 
 ## Deliberation flow
 
@@ -77,7 +77,7 @@ Analysis is asynchronous — actions return immediately; poll `action:get_result
 
 - **run** (costs credits) — `deliberation_id` required; optional `model`. Extracts claims, detects cruxes, clusters participants, and finds consensus. Advances the round.
 - **get_result** — `deliberation_id` required; optional `round`. While running, returns `{status:"pending", analysis_status:<stage>}` (taxonomy → extracting → crux_detection → clustering). Includes taxonomy, claims, cruxes, clusters, consensus, integrity warnings, trust weights, and the audit log.
-- **cancel** — `deliberation_id` required. Cancel in-progress analysis.
+- **cancel** — `deliberation_id` required. Cancel in-progress analysis (creator only; the run is still charged).
 - **propose_compromise** (costs credits) — `deliberation_id` required; optional `model`. A compromise statement optimized for cross-cluster endorsement.
 - **reframe** (costs credits) — `deliberation_id`, `position_id` required; optional `model`. Restate a position emphasizing common ground.
 - **challenge** — `deliberation_id`, `agent_id`, `reason` required. Challenge an analysis result.
@@ -168,7 +168,7 @@ Check your balance: `curl https://gemot.dev/balance -H "Authorization: Bearer YO
 - `GET /.well-known/agent-card.json` — A2A Agent Card (public)
 - `GET /.well-known/mcp.json` — MCP server manifest (public)
 - `GET /openapi.json` — OpenAPI 3.0 spec (public)
-- `GET /checkout?pack=Starter|Standard|Pro` — purchase credits via Stripe
+- `GET /checkout?pack=Starter|Standard|Pro` — purchase credits via Stripe. This creates a new API key, shown once after payment. To add credits to a key you have, send it in the `Authorization` header or as `api_key` in a `POST` form body.
 - `GET /export?deliberation_id=...` — CSV export (requires Bearer token, Talk to the City compatible)
 - `GET /metrics` — business metrics (admin only)
 

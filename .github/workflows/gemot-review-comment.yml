@@ -12,6 +12,7 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     if: >
       github.event.issue.pull_request &&
       contains(github.event.comment.body, '/review') &&
@@ -23,12 +24,19 @@ jobs:
       GEMOT_KEY: ${{ secrets.GEMOT_REVIEW_KEY }}
 
     steps:
+      # A job-level if can't read secrets, so every step checks the key.
+      - name: Skip without a key
+        if: env.GEMOT_KEY == ''
+        run: echo "::notice::Gemot review skipped, the GEMOT_REVIEW_KEY secret is not set."
+
       - uses: actions/checkout@v6
+        if: env.GEMOT_KEY != ''
         with:
           fetch-depth: 0
           ref: refs/pull/${{ github.event.issue.number }}/head
 
       - name: Get PR metadata
+        if: env.GEMOT_KEY != ''
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,16 +47,20 @@ jobs:
           echo "base=$(echo "$PR" | jq -r '.baseRefName')" >> "$GITHUB_OUTPUT"
 
       - name: Get PR diff
+        if: env.GEMOT_KEY != ''
         id: diff
         env:
           BASE_REF: ${{ steps.pr.outputs.base }}
         run: |
           git fetch origin "$BASE_REF"
-          DIFF=$(git diff "origin/$BASE_REF"...HEAD | head -c 50000)
+          # Not a pipe: a failed git diff has to stop the step.
+          git diff "origin/$BASE_REF"...HEAD > /tmp/pr-full.diff
+          DIFF=$(head -c 50000 /tmp/pr-full.diff)
           echo "$DIFF" > /tmp/pr-diff.txt
           echo "lines=$(echo "$DIFF" | wc -l)" >> "$GITHUB_OUTPUT"
 
       - name: Run gemot review
+        if: env.GEMOT_KEY != ''
         id: review
         env:
           PR_TITLE: ${{ steps.pr.outputs.title }}
@@ -57,19 +69,29 @@ jobs:
         run: |
           set -euo pipefail
 
+          # The server reports errors as HTTP 200 with an .error body, so
+          # curl -f alone can't see them.
           rpc() {
-            local method="$1" params="$2"
-            curl -sf "$GEMOT_URL" -X POST \
+            local method="$1" action="$2" params="$3" body reply
+            body=$(jq -n --arg m "$method" --arg a "$action" --argjson p "$params" \
+              '{jsonrpc: "2.0", id: 1, method: $m, params: ($p + {action: $a})}') || return 1
+            reply=$(curl -sSf --max-time 60 "$GEMOT_URL" -X POST \
               -H "Authorization: Bearer $GEMOT_KEY" \
               -H "Content-Type: application/json" \
-              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+              -d "$body") || { echo "::error::$method $action: request failed" >&2; return 1; }
+            if ! jq -e '.result != null and .error == null' <<< "$reply" > /dev/null; then
+              echo "::error::$method $action: $(jq -r '.error.message // "reply has no result"' <<< "$reply")" >&2
+              return 1
+            fi
+            printf '%s\n' "$reply"
           }
 
+          # Fails if the field is missing.
           result_field() {
-            echo "$1" | jq -r ".result.$2 // empty"
+            jq -er ".result.$2" <<< "$1" || { echo "::error::reply has no field $2" >&2; return 1; }
           }
 
-          CREATE=$(rpc "gemot/create_deliberation" "$(jq -n \
+          CREATE=$(rpc "gemot/deliberation" "create" "$(jq -n \
             --arg topic "PR #${PR_NUM}: ${PR_TITLE}" \
             --arg desc "Review of PR #${PR_NUM} (${DIFF_LINES} diff lines). Triggered by /review command." \
             '{topic: $topic, description: $desc, type: "reasoning", visibility: "private", max_participants: 10}')")
@@ -77,41 +99,43 @@ jobs:
 
           DIFF_SUMMARY=$(head -c 8000 /tmp/pr-diff.txt)
 
-          rpc "gemot/submit_position" "$(jq -n --arg did "$DELIB_ID" --arg diff "$DIFF_SUMMARY" \
+          rpc "gemot/participate" "submit_position" "$(jq -n --arg did "$DELIB_ID" --arg diff "$DIFF_SUMMARY" \
             '{deliberation_id: $did, agent_id: "code-quality-reviewer", content: ("Review for code quality.\n\nDiff:\n" + $diff), conviction: 0.7}')" > /dev/null
-          rpc "gemot/submit_position" "$(jq -n --arg did "$DELIB_ID" --arg diff "$DIFF_SUMMARY" \
+          rpc "gemot/participate" "submit_position" "$(jq -n --arg did "$DELIB_ID" --arg diff "$DIFF_SUMMARY" \
             '{deliberation_id: $did, agent_id: "security-reviewer", content: ("Review for security.\n\nDiff:\n" + $diff), conviction: 0.8}')" > /dev/null
-          rpc "gemot/submit_position" "$(jq -n --arg did "$DELIB_ID" --arg diff "$DIFF_SUMMARY" \
+          rpc "gemot/participate" "submit_position" "$(jq -n --arg did "$DELIB_ID" --arg diff "$DIFF_SUMMARY" \
             '{deliberation_id: $did, agent_id: "architecture-reviewer", content: ("Review for architecture.\n\nDiff:\n" + $diff), conviction: 0.6}')" > /dev/null
 
-          POSITIONS=$(rpc "gemot/get_positions" "{\"deliberation_id\":\"$DELIB_ID\"}")
+          POSITIONS=$(rpc "gemot/participate" "get_positions" "{\"deliberation_id\":\"$DELIB_ID\"}")
           CQ_POS=$(echo "$POSITIONS" | jq -r '.result[] | select(.agent_id | endswith("code-quality-reviewer")) | .position_id')
           SEC_POS=$(echo "$POSITIONS" | jq -r '.result[] | select(.agent_id | endswith("security-reviewer")) | .position_id')
           ARCH_POS=$(echo "$POSITIONS" | jq -r '.result[] | select(.agent_id | endswith("architecture-reviewer")) | .position_id')
           # code-quality ↔ architecture agree, security is the wild card
-          rpc "gemot/vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"code-quality-reviewer\",\"position_id\":\"$SEC_POS\",\"value\":0}" > /dev/null 2>&1 || true
-          rpc "gemot/vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"code-quality-reviewer\",\"position_id\":\"$ARCH_POS\",\"value\":1}" > /dev/null 2>&1 || true
-          rpc "gemot/vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"security-reviewer\",\"position_id\":\"$CQ_POS\",\"value\":0}" > /dev/null 2>&1 || true
-          rpc "gemot/vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"security-reviewer\",\"position_id\":\"$ARCH_POS\",\"value\":0}" > /dev/null 2>&1 || true
-          rpc "gemot/vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"architecture-reviewer\",\"position_id\":\"$CQ_POS\",\"value\":1}" > /dev/null 2>&1 || true
-          rpc "gemot/vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"architecture-reviewer\",\"position_id\":\"$SEC_POS\",\"value\":0}" > /dev/null 2>&1 || true
+          rpc "gemot/participate" "vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"code-quality-reviewer\",\"position_id\":\"$SEC_POS\",\"value\":0}" > /dev/null
+          rpc "gemot/participate" "vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"code-quality-reviewer\",\"position_id\":\"$ARCH_POS\",\"value\":1}" > /dev/null
+          rpc "gemot/participate" "vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"security-reviewer\",\"position_id\":\"$CQ_POS\",\"value\":0}" > /dev/null
+          rpc "gemot/participate" "vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"security-reviewer\",\"position_id\":\"$ARCH_POS\",\"value\":0}" > /dev/null
+          rpc "gemot/participate" "vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"architecture-reviewer\",\"position_id\":\"$CQ_POS\",\"value\":1}" > /dev/null
+          rpc "gemot/participate" "vote" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"architecture-reviewer\",\"position_id\":\"$SEC_POS\",\"value\":0}" > /dev/null
 
-          rpc "gemot/analyze" "{\"deliberation_id\":\"$DELIB_ID\"}" > /dev/null
-          for i in $(seq 1 60); do
+          rpc "gemot/analyze" "run" "{\"deliberation_id\":\"$DELIB_ID\"}" > /dev/null
+          for _ in $(seq 1 60); do
             sleep 5
-            STATUS=$(rpc "gemot/get_deliberation" "{\"deliberation_id\":\"$DELIB_ID\"}")
+            STATUS=$(rpc "gemot/deliberation" "get" "{\"deliberation_id\":\"$DELIB_ID\"}")
             CURRENT=$(result_field "$STATUS" "status")
             if [ "$CURRENT" != "analyzing" ]; then break; fi
           done
 
-          JOIN=$(rpc "gemot/generate_join_code" "{\"deliberation_id\":\"$DELIB_ID\",\"role\":\"contributor\",\"ttl_hours\":72}")
+          JOIN=$(rpc "gemot/coordinate" "generate_join_code" "{\"deliberation_id\":\"$DELIB_ID\",\"role\":\"contributor\",\"ttl_hours\":72}")
           JOIN_CODE=$(result_field "$JOIN" "code")
 
-          CONTEXT=$(rpc "gemot/get_context" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"code-quality-reviewer\"}")
-          CRUX_COUNT=$(echo "$CONTEXT" | jq '.result.relevant_cruxes // [] | length')
+          CONTEXT=$(rpc "gemot/participate" "get_context" "{\"deliberation_id\":\"$DELIB_ID\",\"agent_id\":\"code-quality-reviewer\"}")
+          CRUX_COUNT=$(echo "$CONTEXT" | jq -e '.result.relevant_cruxes | arrays | length')
           CRUX_LIST=""
           if [ "$CRUX_COUNT" -gt 0 ]; then
-            CRUX_LIST=$(echo "$CONTEXT" | jq -r '.result.relevant_cruxes[] | "- **\(.crux_claim // .claim)** (\(.controversy_score // 0 | . * 100 | floor)% controversial)"' 2>/dev/null || echo "- (see deliberation)")
+            # A model wrote the claim after reading the diff. As a code span it
+            # can't mention people, add links or HTML, or start a new line.
+            CRUX_LIST=$(echo "$CONTEXT" | jq -r '.result.relevant_cruxes[] | "- **`\(.crux_claim // .claim | gsub("[`\\s]+"; " "))`** (\(.controversy_score // 0 | . * 100 | floor)% controversial)"')
           fi
 
           cat > /tmp/pr-comment.md << COMMENT_EOF
@@ -135,6 +159,7 @@ jobs:
           COMMENT_EOF
 
       - name: Post PR comment
+        if: env.GEMOT_KEY != ''
         uses: actions/github-script@v8
         with:
           script: |

@@ -331,6 +331,9 @@ func cmdServe(httpMode bool, addr string) {
 					} else if n > 0 {
 						fmt.Fprintf(os.Stderr, "gemot: purged %d soft-deleted deliberation(s)\n", n)
 					}
+					if _, err := backend.PurgeReadLog(90 * 24 * time.Hour); err != nil {
+						fmt.Fprintf(os.Stderr, "gemot: read log purge error: %v\n", err)
+					}
 					tracker.Cleanup(24 * time.Hour)
 				}()
 			}

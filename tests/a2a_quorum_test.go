@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -164,5 +165,26 @@ func TestA2A_AnalyzeFollowUpPreconditionGate(t *testing.T) {
 	}
 	if balance != startBalance {
 		t.Fatalf("balance must be unchanged on missing-delib follow_up: want %d, got %d", startBalance, balance)
+	}
+}
+
+func TestA2A_RejectsUnsupportedModelBeforeCharge(t *testing.T) {
+	for _, params := range []map[string]any{
+		{"action": "run"},
+		{"action": "propose_compromise"},
+		{"action": "reframe"},
+		{"action": "expert_panel", "document": "text"},
+		{"action": "follow_up"},
+	} {
+		t.Run(params["action"].(string), func(t *testing.T) {
+			svc, db, credits, key, id := analysisFixture(t, &stubAnalyzer{started: make(chan struct{}), err: errors.New("must not run")})
+			params["deliberation_id"], params["position_id"], params["model"] = id, "p", "claude-opus-9"
+			if body := a2aKeyCall(t, svc, db, credits, key, "gemot/analyze", params); !strings.Contains(body, "unsupported model") {
+				t.Errorf("model accepted: %s", body)
+			}
+			if got, err := credits.GetBalance(key); err != nil || got != 1000 {
+				t.Errorf("balance = %d (%v), want 1000", got, err)
+			}
+		})
 	}
 }

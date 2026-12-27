@@ -173,15 +173,16 @@ func TestFulfillCommitmentAllowsOtherParticipant(t *testing.T) {
 	}
 }
 
-// An empty keyID is admin or dev mode, which CheckAccess already lets
-// through everywhere else. Anonymous behaviour is deliberately unchanged
-// by this fix.
-func TestCommitmentResolutionUnauthenticatedUnchanged(t *testing.T) {
-	ctx := context.Background()
+// An empty keyID is not an identity: only an explicit admin context may
+// resolve a commitment without one.
+func TestCommitmentResolutionWithoutKeyNeedsAdmin(t *testing.T) {
 	svc, c, _ := commitFixture(t)
 
-	if err := mcp.CoreBreakCommitment(ctx, svc, c.ID, "no key supplied", "system", ""); err != nil {
-		t.Fatalf("unauthenticated resolution should behave as before: %v", err)
+	if err := mcp.CoreBreakCommitment(context.Background(), svc, c.ID, "no key supplied", "system", ""); err == nil {
+		t.Fatal("a caller with no key and no admin signal broke a commitment")
+	}
+	if err := mcp.CoreBreakCommitment(adminCtx(), svc, c.ID, "operator resolution", "system", ""); err != nil {
+		t.Fatalf("admin resolution should succeed: %v", err)
 	}
 }
 

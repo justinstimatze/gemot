@@ -11,14 +11,17 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/justinstimatze/gemot/internal/deliberation"
 	"github.com/stripe/stripe-go/v82"
 )
 
@@ -52,7 +55,9 @@ type ContextKeyAPIKey struct{}
 type ContextKeyKeyID struct{}
 
 // ContextKeyIsAdmin is set to true when the request uses the admin secret.
-type ContextKeyIsAdmin struct{}
+// It is the same key the service and store layers check, so there is one
+// admin signal across every layer.
+type ContextKeyIsAdmin = deliberation.ContextKeyIsAdmin
 
 // ContextKeySandbox is set to true for unauthenticated sandbox connections.
 type ContextKeySandbox struct{}
@@ -62,6 +67,26 @@ type ContextKeySandbox struct{}
 // resolves this via ClientIP(r) which honors Fly-Client-IP /
 // X-Forwarded-For headers.
 type ContextKeyClientIP struct{}
+
+// SandboxKeyPrefix starts every key ID issued to an unauthenticated caller.
+const SandboxKeyPrefix = "sbx:"
+
+// SandboxKeyID derives the key ID an unauthenticated caller acts under, one
+// per client IP. It is keyed with the server secret because key IDs appear in
+// agent IDs other participants can read, and a plain hash of an IPv4 address
+// is easily reversed.
+func SandboxKeyID(secret, ip string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("sandbox-key-id|" + ip))
+	return SandboxKeyPrefix + hex.EncodeToString(mac.Sum(nil)[:8])
+}
+
+// withSandbox marks ctx as an unauthenticated caller from ip.
+func withSandbox(ctx context.Context, secret, ip string) context.Context {
+	ctx = context.WithValue(ctx, ContextKeySandbox{}, true)
+	ctx = context.WithValue(ctx, ContextKeyClientIP{}, ip)
+	return context.WithValue(ctx, ContextKeyKeyID{}, SandboxKeyID(secret, ip))
+}
 
 // Middleware returns HTTP middleware that implements MPP 402 payment gating.
 // It also supports traditional bearer token auth as a fallback.
@@ -128,9 +153,7 @@ func Middleware(ctx context.Context, cfg Config, bearerSecret string, creditStor
 					WriteJSONError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded for sandbox mode", "retry after a short delay, or get an API key at /pricing")
 					return
 				}
-				ctx := context.WithValue(r.Context(), ContextKeySandbox{}, true)
-				ctx = context.WithValue(ctx, ContextKeyClientIP{}, ip)
-				next.ServeHTTP(w, r.WithContext(ctx))
+				next.ServeHTTP(w, r.WithContext(withSandbox(r.Context(), bearerSecret, ip)))
 				return
 			}
 
@@ -185,7 +208,8 @@ func Middleware(ctx context.Context, cfg Config, bearerSecret string, creditStor
 				}
 				rcptJSON, _ := json.Marshal(rcpt)
 				w.Header().Set("Payment-Receipt", base64.RawURLEncoding.EncodeToString(rcptJSON))
-				next.ServeHTTP(w, r)
+				// Paying identifies no account, so the caller keeps its sandbox identity.
+				next.ServeHTTP(w, r.WithContext(withSandbox(r.Context(), bearerSecret, ClientIP(r))))
 				return
 			}
 
@@ -203,9 +227,7 @@ func Middleware(ctx context.Context, cfg Config, bearerSecret string, creditStor
 				WriteJSONError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded for sandbox mode", "retry after a short delay, or get an API key at /pricing")
 				return
 			}
-			ctx := context.WithValue(r.Context(), ContextKeySandbox{}, true)
-			ctx = context.WithValue(ctx, ContextKeyClientIP{}, ip)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			next.ServeHTTP(w, r.WithContext(withSandbox(r.Context(), bearerSecret, ip)))
 		})
 	}
 }
@@ -581,6 +603,11 @@ func ClientIP(r *http.Request) string {
 	}
 	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
 		return strings.TrimSpace(strings.Split(fwd, ",")[0])
+	}
+	// Drop the port: it changes per connection, and callers key quotas and
+	// sandbox identities on this value.
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
 	}
 	return r.RemoteAddr
 }

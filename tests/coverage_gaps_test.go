@@ -271,46 +271,6 @@ func TestResolutionUpdatedAfterAnalysis(t *testing.T) {
 	}
 }
 
-// --- Webhook idempotency via AddCreditsByEmail ---
-
-func TestWebhookIdempotency(t *testing.T) {
-	db := tempDB(t)
-	store, err := payments.NewCreditStore(db.RawDB())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create a key
-	key, err := store.GenerateKey("webhook@test.com", "cus_w", "cs_initial", 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// First webhook: add credits with session ID
-	_, balance, err := store.AddCreditsByEmail("webhook@test.com", 500, "cs_webhook_123")
-	if err != nil {
-		t.Fatalf("first webhook call: %v", err)
-	}
-	if balance != 1500 {
-		t.Fatalf("expected 1500 after first add, got %d", balance)
-	}
-
-	// Second webhook (retry): same session ID should be rejected (idempotency)
-	_, _, err = store.AddCreditsByEmail("webhook@test.com", 500, "cs_webhook_123")
-	if err == nil {
-		t.Fatal("expected error on duplicate session (idempotency check)")
-	}
-
-	// Verify balance unchanged — no double-credit
-	balance2, err := store.GetBalance(key)
-	if err != nil {
-		t.Fatalf("balance check: %v", err)
-	}
-	if balance2 != 1500 {
-		t.Fatalf("expected balance still 1500 after rejected duplicate, got %d", balance2)
-	}
-}
-
 // --- Delete cleans up resolution locks ---
 
 func TestDeleteCleansResolutionLocks(t *testing.T) {

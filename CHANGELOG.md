@@ -4,6 +4,20 @@ All notable changes to gemot are documented here.
 
 ## Unreleased
 
+### Access control and billing fixes — 2026-12-25
+
+- **Admin is an explicit signal.** Handlers, `CheckAccess`, `CheckParticipant` and the `List*` store methods look for `ContextKeyIsAdmin`; an empty key ID is refused. The admin secret, dev mode (no secret configured) and the stdio transport set it. Unauthenticated callers on `/mcp` and `/a2a` now act under a key ID per client IP (`sbx:<hash>`), so they can use and delete what they create. Their agent IDs change from `alice` to `sbx:<hash>:alice`, and private deliberations created anonymously before this release are reachable only by an admin.
+- **The checkout success page shows a key only if that checkout created it.** Each Stripe session is recorded in a new `checkout_sessions` table in the same transaction as its credits, so repeated or out-of-order webhook deliveries apply once.
+- **Credit purchases go to the key you name.** A checkout started with an API key, in the `Authorization` header or from "I already have a key" on the pricing page, adds credits to that key. A checkout without one always creates a new key and shows it once. The email address is for the receipt and no longer decides where credits go, so buying again without a key no longer tops up an earlier one.
+- **Cancelling an analysis no longer refunds it**, because its model calls have already run. Failures, timeouts and shutdowns on gemot's side still refund. On `/a2a` that refund used the key ID, which matches no key, so it never arrived; it now does.
+- **`analyze` `update_result` and `cancel` are for the deliberation's creator or an admin**, on both `/mcp` and `/a2a`. Other participants can still `challenge` a result or `dispute_crux`.
+- **`/mcp` checks access to a private deliberation** for `dispute_crux`, `commit`, `delegate`, `invite` and `generate_join_code`, as `/a2a` already did.
+- **Reads of non-public deliberations are recorded** in `audit_log`: time, key ID, deliberation ID, endpoint and action, with no content, IP address or API key. Records are deleted after 90 days and are for the operator: `get_audit_log` and exports still list writes only.
+- **`set_template` uses the same access checks as other owner actions**, so an admin can now change the template too, and **`reframe` accepts only a position from the deliberation it is given**.
+- **Join codes**: `/events` refuses an expired code, and on `/a2a` a code works only for the deliberation it was issued for.
+- **Models**: `/a2a` rejects a `model` outside the allowed list, as `/mcp` does. Opus models are no longer part of the anonymous free tier; they need credits or a per-call payment.
+- **`gemot http` refuses to start with `DATABASE_URL` set and `GEMOT_API_SECRET` empty**, since every caller would be an admin. The in-memory demo and `gemot serve` (stdio) still run without a secret.
+
 ### Sonnet 5.6 — 2026-12-21
 
 - **Default model is now `claude-sonnet-5-6`**, at the same list price as Sonnet 5.5. `claude-sonnet-5-5` is still accepted per call, and credit prices per analyze are unchanged.

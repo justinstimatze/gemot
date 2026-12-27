@@ -11,9 +11,9 @@ The deliberation and governance layer for autonomous organizations — the primi
 
 ## Install
 
-Anonymous use is free for everything except the paid `analyze` actions: deliberation create, submit_position, vote, get_context, and friends work without auth (rate-limited per IP). Anonymous callers also get **20 free paid-action calls per day per IP** (across `analyze:run`, `propose_compromise`, `expert_panel`, `follow_up`) so you can see the full pipeline before deciding whether to pay. Beyond the daily free quota, three ways to pay:
+Anonymous use is free for everything except the paid `analyze` actions: deliberation create, submit_position, vote, get_context, and friends work without auth (rate-limited per IP). Anonymous callers also get **20 free paid-action calls per day per IP** (across `analyze:run`, `propose_compromise`, `expert_panel`, `follow_up`, with Sonnet and Haiku models) so you can see the full pipeline before deciding whether to pay. Beyond the daily free quota, three ways to pay:
 
-- **Buy credits** at [gemot.dev/pricing](https://gemot.dev/pricing) (Starter: $5 / 1000 credits / ≈16 Sonnet analyses; credits never expire). Checkout mints your API key (`gmt_…`).
+- **Buy credits** at [gemot.dev/pricing](https://gemot.dev/pricing) (Starter: $5 / 1000 credits / ≈16 Sonnet analyses; credits never expire). Checkout creates an API key (`gmt_…`) and shows it once; to add credits to a key you have, use "I already have a key" on that page.
 - **Self-funded credits over [x402](https://www.x402.org) / [ATXP](https://atxp.ai)** — once an agent holds a `gmt_` key, it keeps *itself* topped up: `account action:buy_credits` returns an x402 challenge (EIP-3009 USDC on Base), the agent settles it, and gemot credits the key only after the charge is confirmed on-chain. The money never touches gemot (two-ledger by design). No human in the loop after the key is first provisioned.
 - **Pay per-call via [MPP](https://mpp.dev)** — no gemot key needed at all: put a scope-bound payment credential in `_meta["org.paymentauth/credential"]`, settled per call via Stripe Shared Payment Tokens.
 
@@ -105,16 +105,16 @@ The **synthesizer** cross-references both: vote-based clusters replace text-base
 |---|---|---|
 | `run` | Full analysis pipeline. Async — returns immediately, poll for progress | 60 (Sonnet) |
 | `get_result` | Get analysis results | Free |
-| `cancel` | Cancel a running analysis | Free |
+| `cancel` | Cancel a running analysis (creator only; the run is still charged) | Free |
 | `propose_compromise` | Generate compromise optimized for cross-cluster endorsement | 60 (Sonnet) |
 | `reframe` | Restate a position emphasizing common ground (mediator function) | 60 (Sonnet) |
 | `expert_panel` | Build a synthetic expert panel from a `document` and run a deliberation over it (optional `experts`, `topic`, `depth`). Creates the deliberation for you | 60 (Sonnet) |
 | `follow_up` | Run a follow-up round on a `deliberation_id` from a previous `expert_panel` | 60 (Sonnet) |
 | `challenge` | Formally challenge analysis results, triggering re-analysis | Free |
 | `dispute_crux` | Challenge a crux classification with your correction | Free |
-| `update_result` | Overwrite an analysis result for a round (creator/participant; `result_json`) | Free |
+| `update_result` | Overwrite an analysis result for a round (creator only; `result_json`) | Free |
 
-Paid `analyze` actions take an optional per-call **`model`** (`claude-sonnet-5-6` default, `claude-sonnet-5-5`, `claude-opus-5-5`, or `claude-haiku-5-5`; the 4.x IDs `claude-sonnet-4-6`, `claude-opus-4-6` and `claude-haiku-4-5` are still accepted), which sets the credit cost: **Sonnet 60 / Opus 300 / Haiku 20**. Anonymous callers get 20 of these paid calls free per day per IP.
+Paid `analyze` actions take an optional per-call **`model`** (`claude-sonnet-5-6` default, `claude-sonnet-5-5`, `claude-opus-5-5`, or `claude-haiku-5-5`; the 4.x IDs `claude-sonnet-4-6`, `claude-opus-4-6` and `claude-haiku-4-5` are still accepted), which sets the credit cost: **Sonnet 60 / Opus 300 / Haiku 20**. Anonymous callers get 20 Sonnet or Haiku calls free per day per IP.
 
 ### `decide`
 
@@ -168,7 +168,7 @@ export DATABASE_URL="postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable
 
 ### Self-hosted (HTTP)
 
-Multi-agent access over HTTP/SSE. No API key or payment setup required for local use — auth is disabled when `GEMOT_API_SECRET` is unset.
+Multi-agent access over HTTP/SSE. No payment setup required for local use. With `DATABASE_URL` set, the server needs `GEMOT_API_SECRET` and refuses to start without it; with neither set it runs an in-memory demo with auth disabled.
 
 ```bash
 # Start Postgres (or use docker compose up -d)
@@ -176,12 +176,13 @@ docker compose up -d
 
 export ANTHROPIC_API_KEY=sk-ant-...
 export DATABASE_URL="postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable"
+export GEMOT_API_SECRET=$(openssl rand -hex 32)
 go build -o gemot .
 ./gemot http --addr :8080
 # Now connect any MCP client to http://localhost:8080/mcp
 ```
 
-To add authentication, set `GEMOT_API_SECRET=your-secret-here` and pass it as a Bearer token.
+Pass the secret as a Bearer token for admin access. Clients without it get the anonymous free tier.
 
 ### Environment variables
 
@@ -190,7 +191,7 @@ To add authentication, set `GEMOT_API_SECRET=your-secret-here` and pass it as a 
 | `DATABASE_URL` | Yes | `postgres://gemot:gemot@localhost:5432/gemot?sslmode=disable` | Postgres connection string |
 | `ANTHROPIC_API_KEY` | Yes | — | Anthropic API key for LLM analysis |
 | `GEMOT_MODEL` | No | `claude-sonnet-5-6` | Default model (`claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, or a 4.x ID listed above) |
-| `GEMOT_API_SECRET` | No | — | Bearer token for auth. Unset = dev mode (no auth, rate-limited) |
+| `GEMOT_API_SECRET` | For `http` with `DATABASE_URL` | — | Admin bearer token. May be unset only for `serve` (stdio) and the in-memory demo, where auth is disabled |
 | `GEMOT_BASE_URL` | No | — | Public URL for Stripe checkout return links |
 | `STRIPE_SECRET_KEY` | No | — | Stripe API key (only for paid hosting) |
 | `STRIPE_WEBHOOK_SECRET` | No | — | Stripe webhook signature secret |

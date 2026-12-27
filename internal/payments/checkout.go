@@ -1,9 +1,11 @@
 package payments
 
 import (
+	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"html"
+	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +16,27 @@ import (
 	"github.com/stripe/stripe-go/v82/checkout/session"
 	"github.com/stripe/stripe-go/v82/webhook"
 )
+
+// checkout-key.html shows a buyer their new key. It is executed with a
+// CheckoutResult.
+//
+//go:embed checkout-key.html
+var keyPageHTML string
+
+var keyPage = template.Must(template.New("key").Parse(keyPageHTML))
+
+// checkoutMessage fills messagePage. Help, if set, ends in the support address.
+type checkoutMessage struct{ Title, Text, Help string }
+
+var messagePage = template.Must(template.New("message").Parse(`<!DOCTYPE html><html><head><title>Gemot — {{.Title}}</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
+<h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">{{.Title}}</h1>
+<p style="color:#64748b;margin-bottom:1rem;">{{.Text}}{{if .Help}} {{.Help}} <a href="mailto:justin@gemot.dev" style="color:#4f46e5;">justin@gemot.dev</a>.{{end}}</p>
+<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
+</body></html>`))
 
 // CreditPack defines a purchasable credit pack.
 type CreditPack struct {
@@ -32,12 +55,45 @@ var CreditPacks = []CreditPack{
 	{Name: "Micro", Credits: 10, PriceUSD: 10},
 }
 
+// Session metadata says where the credits go. Sessions opened by a version that
+// set neither key are applied by the webhook alone (see SuccessHandler).
+const (
+	metaKeyRef = "key_ref" // add credits to the key with this KeyID
+	metaNewKey = "new_key" // create a key
+)
+
 // CheckoutHandler creates a Stripe Checkout session for purchasing credits.
-// GET /checkout?pack=starter|standard|pro
+// GET /checkout?pack=starter|standard|pro buys a new key. With a key in the
+// Authorization header, or in the api_key field of a POST form, the purchase
+// adds credits to that key. A key in the URL is refused: URLs end up in logs.
 func CheckoutHandler(store *CreditStore, baseURL string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		packName := r.URL.Query().Get("pack")
-		email := r.URL.Query().Get("email") // optional — Stripe Checkout collects it if empty
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		packName := r.FormValue("pack")
+		email := r.FormValue("email") // optional receipt address; Stripe Checkout asks for it if empty
+
+		if r.URL.Query().Has("api_key") {
+			WriteJSONError(w, http.StatusBadRequest, "api_key_in_url", "do not put an API key in a URL", "send it in the Authorization header or in a POST form body")
+			return
+		}
+		key := BearerToken(r.Header.Get("Authorization"))
+		if key == "" {
+			key = strings.TrimSpace(r.PostFormValue("api_key"))
+		}
+		// Only a plain GET buys a new key. A POST or a header whose key is
+		// missing or unreadable is a failed top-up, not a request for a new key.
+		if r.Method == http.MethodPost || r.Header.Get("Authorization") != "" {
+			active, err := store.KeyActive(key)
+			if err != nil {
+				slog.Error("checkout: key lookup failed", "error", err)
+				WriteJSONError(w, http.StatusInternalServerError, "key_lookup_failed", "could not check the API key", "retry in a moment")
+				return
+			}
+			if !active {
+				WriteJSONError(w, http.StatusUnauthorized, "invalid_api_key", "invalid API key — nothing was charged", "go back and check the key, or buy without one to get a new key")
+				return
+			}
+		}
 
 		var pack *CreditPack
 		for i := range CreditPacks {
@@ -99,8 +155,10 @@ func CheckoutHandler(store *CreditStore, baseURL string) http.HandlerFunc {
 		}
 		params.AddMetadata("credits", fmt.Sprintf("%d", pack.Credits))
 		params.AddMetadata("pack", pack.Name)
-		if email != "" {
-			params.AddMetadata("email", email)
+		if key != "" {
+			params.AddMetadata(metaKeyRef, KeyID(key))
+		} else {
+			params.AddMetadata(metaNewKey, "1")
 		}
 
 		s, err := session.New(params)
@@ -176,36 +234,14 @@ func WebhookHandler(store *CreditStore) http.HandlerFunc {
 				return
 			}
 
-			if email != "" && credits > 0 {
-				// Check idempotency — skip if this session was already processed
-				var existingKey string
-				err := store.db.QueryRow("SELECT key FROM api_keys WHERE stripe_session_id = $1", sess.ID).Scan(&existingKey)
-				if err == nil {
-					// Already processed
-					keyPreview := existingKey
-					if len(keyPreview) > 12 {
-						keyPreview = keyPreview[:12]
-					}
-					slog.Info("webhook: session already processed", "session_id", sess.ID, "key_preview", keyPreview)
-					w.WriteHeader(http.StatusOK)
+			if credits > 0 {
+				res, err := store.ProvisionCheckout(sess.ID, sess.Metadata[metaKeyRef], email, customerID, credits)
+				if err != nil {
+					slog.Error("webhook: failed to provision checkout", "session_id", sess.ID, "error", err)
+					w.WriteHeader(http.StatusInternalServerError) // Stripe retries
 					return
 				}
-
-				// Try to add to existing key, or create new one
-				key, balance, err := store.AddCreditsByEmail(email, credits, sess.ID)
-				if err != nil {
-					// No existing key — create one
-					key, err = store.GenerateKey(email, customerID, sess.ID, credits)
-					if err != nil {
-						slog.Error("failed to create api key", "error", err)
-						w.WriteHeader(http.StatusInternalServerError)
-						return
-					}
-					_ = credits // balance tracked in DB
-					slog.Info("new api key created", "email", email, "key_prefix", key[:12]+"...", "credits", credits)
-				} else {
-					slog.Info("credits added", "email", email, "added", credits, "balance", balance, "key_prefix", key[:12]+"...")
-				}
+				slog.Info("webhook: checkout provisioned", "session_id", sess.ID, "key_id", KeyID(res.Key), "applied", res.Applied, "created_key", res.Created, "credits", credits, "balance", res.Balance)
 			}
 		}
 
@@ -213,8 +249,11 @@ func WebhookHandler(store *CreditStore) http.HandlerFunc {
 	}
 }
 
-// SuccessHandler shows the API key after successful purchase.
-// It provisions the key inline if the webhook hasn't fired yet (race condition fix).
+// SuccessHandler shows the API key a purchase created, once. A purchase that
+// added credits to an existing key says so and shows nothing of that key.
+// It applies the purchase itself if the webhook hasn't arrived yet, except for
+// sessions that do not say where the credits go: those were opened by an older
+// version, which may have applied them already without leaving a record here.
 // GET /checkout/success?session_id=cs_...
 func SuccessHandler(store *CreditStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -238,142 +277,56 @@ func SuccessHandler(store *CreditStore) http.HandlerFunc {
 			email = s.CustomerDetails.Email
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		show := func(page *template.Template, data any) {
+			if err := page.Execute(w, data); err != nil {
+				slog.Error("success page: render failed", "session_id", s.ID, "error", err)
+			}
+		}
 
 		// If session is not paid yet, show processing message
 		if s.PaymentStatus != stripe.CheckoutSessionPaymentStatusPaid {
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Processing</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">Payment processing...</h1>
-<p style="color:#64748b;margin-bottom:1rem;">Your payment is still being processed. Please refresh this page in a few seconds.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`)
+			show(messagePage, checkoutMessage{Title: "Payment processing...", Text: "Your payment is still being processed. Please refresh this page in a few seconds."})
 			return
 		}
 
-		// Check for existing key for this email
-		var key string
-		var balance int
-		err = store.db.QueryRow(
-			`SELECT key, credits_remaining FROM api_keys WHERE email = $1 ORDER BY created_at DESC LIMIT 1`,
-			email,
-		).Scan(&key, &balance)
-
-		if err != nil && email != "" {
-			// Webhook hasn't fired yet — provision the key inline
-			credits := 0
-			if c, ok := s.Metadata["credits"]; ok {
-				_, _ = fmt.Sscanf(c, "%d", &credits)
-			}
-			if credits > 0 {
-				customerID := ""
-				if s.Customer != nil {
-					customerID = s.Customer.ID
-				}
-				key, err = store.GenerateKey(email, customerID, s.ID, credits)
-				if err != nil {
-					slog.Error("success handler: failed to create key", "email", email, "error", err)
-				} else {
-					balance = credits
-					slog.Info("success handler: provisioned key inline", "email", email)
-				}
-			}
+		credits := 0
+		if c, ok := s.Metadata["credits"]; ok {
+			_, _ = fmt.Sscanf(c, "%d", &credits)
 		}
-
-		if key == "" {
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head><title>Gemot — Purchase Complete</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;color:#059669;margin-bottom:1rem;">Payment received!</h1>
-<p style="color:#64748b;margin-bottom:1rem;">Your API key is being provisioned. If you don't receive it within a few minutes, email <a href="mailto:justin@gemot.dev" style="color:#4f46e5;">justin@gemot.dev</a>.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`)
+		customerID := ""
+		if s.Customer != nil {
+			customerID = s.Customer.ID
+		}
+		keyRef := s.Metadata[metaKeyRef]
+		var res CheckoutResult
+		if keyRef != "" || s.Metadata[metaNewKey] != "" {
+			res, err = store.ProvisionCheckout(s.ID, keyRef, email, customerID, credits)
+		} else {
+			res, err = store.CheckoutOutcome(s.ID)
+		}
+		if err != nil {
+			if !errors.Is(err, ErrCheckoutPending) {
+				slog.Error("success page: failed to provision checkout", "session_id", s.ID, "error", err)
+			}
+			show(messagePage, checkoutMessage{Title: "Payment received!", Text: "Your credits are being added. Refresh this page in a minute.", Help: "If this message stays, email"})
 			return
 		}
-
-		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gemot — Your API Key</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style>
-  *{margin:0;padding:0;box-sizing:border-box;}
-  body{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;background:#fafaf8;color:#0f172a;line-height:1.6;}
-  .container{max-width:640px;margin:0 auto;padding:3rem 1.5rem;}
-  a{color:#4f46e5;text-decoration:none;} a:hover{color:#4338ca;}
-  code{font-family:'SF Mono',Monaco,'Cascadia Code',monospace;font-size:0.85em;background:#f1f5f9;padding:0.15rem 0.4rem;border-radius:4px;color:#334155;}
-  h1{font-size:1.8rem;font-weight:700;color:#059669;margin-bottom:1.5rem;}
-  .key-box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:1.25rem;margin:1.5rem 0;position:relative;}
-  .key-label{font-size:0.7rem;text-transform:uppercase;letter-spacing:0.08em;color:#94a3b8;margin-bottom:0.5rem;font-weight:600;}
-  .key-value{font-family:'SF Mono',Monaco,'Cascadia Code',monospace;font-size:0.85rem;color:#0f172a;word-break:break-all;line-height:1.4;}
-  .copy-btn{position:absolute;top:1rem;right:1rem;background:#4f46e5;color:#fff;border:none;padding:0.4rem 0.8rem;border-radius:6px;font-size:0.8rem;font-weight:600;cursor:pointer;transition:background 0.15s;}
-  .copy-btn:hover{background:#4338ca;}
-  .copy-btn.copied{background:#059669;}
-  .credits{display:inline-block;background:#ecfdf5;color:#047857;padding:0.3rem 0.8rem;border-radius:999px;font-size:0.85rem;font-weight:600;margin:0.5rem 0;border:1px solid #bbf7d0;}
-  .snippet{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:1rem;margin:0.75rem 0;font-size:0.8rem;overflow-x:auto;}
-  .snippet-label{font-size:0.65rem;text-transform:uppercase;letter-spacing:0.06em;color:#94a3b8;margin-bottom:0.25rem;font-weight:600;}
-  .snippet pre{font-family:'SF Mono',Monaco,monospace;color:#334155;white-space:pre-wrap;word-break:break-all;}
-  h2{font-size:1.1rem;font-weight:600;color:#0f172a;margin:2rem 0 0.75rem;}
-  .step{display:flex;gap:0.75rem;margin:0.5rem 0;align-items:flex-start;}
-  .step-num{background:#eef2ff;color:#4f46e5;width:1.5rem;height:1.5rem;border-radius:50%%;font-size:0.75rem;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:0.1rem;}
-  .step-text{color:#475569;font-size:0.9rem;}
-  .footer{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:0.8rem;}
-</style>
-</head><body>
-<div class="container">
-
-<h1>You're in.</h1>
-
-<div class="key-box">
-  <div class="key-label">Your API Key</div>
-  <div class="key-value" id="api-key">%s</div>
-  <button class="copy-btn" onclick="copyKey()">Copy</button>
-</div>
-
-<div class="credits">%d credits</div>
-
-<h2>Quick start</h2>
-
-<div class="step"><div class="step-num">1</div><div class="step-text">Add to your agent's MCP config:</div></div>
-<div class="snippet"><div class="snippet-label">Claude Code .mcp.json</div><pre>{
-  "mcpServers": {
-    "gemot": {
-      "type": "http",
-      "url": "https://gemot.dev/mcp",
-      "headers": {
-        "Authorization": "Bearer %s"
-      }
-    }
-  }
-}</pre></div>
-
-<div class="step"><div class="step-num">2</div><div class="step-text">Your agent can now call gemot's seven grouped tools: <code>deliberation</code>, <code>participate</code>, <code>analyze</code>, <code>decide</code>, <code>coordinate</code>, <code>admin</code>, <code>account</code>. Full reference at <a href="/docs">/docs</a>.</div></div>
-
-<div class="step"><div class="step-num">3</div><div class="step-text">Each <code>analyze</code> call costs 60 credits (Sonnet) or 300 credits (Opus). Check your balance anytime:</div></div>
-<div class="snippet"><div class="snippet-label">curl</div><pre>curl https://gemot.dev/balance -H "Authorization: Bearer %s"</pre></div>
-
-<div class="footer">
-  <p>Need more credits? <a href="/pricing">Buy more</a></p>
-  <p>Questions? <a href="mailto:justin@gemot.dev">justin@gemot.dev</a> · <a href="https://github.com/justinstimatze/gemot">GitHub</a></p>
-</div>
-
-</div>
-<script>
-function copyKey(){
-  const key=document.getElementById('api-key').textContent;
-  navigator.clipboard.writeText(key).then(()=>{
-    const btn=document.querySelector('.copy-btn');
-    btn.textContent='Copied!';btn.classList.add('copied');
-    setTimeout(()=>{btn.textContent='Copy';btn.classList.remove('copied');},2000);
-  });
-}
-</script>
-</body></html>`, html.EscapeString(key), balance, html.EscapeString(key), html.EscapeString(key))
+		if !res.Created {
+			show(messagePage, checkoutMessage{Title: "Payment received!", Text: fmt.Sprintf("%d credits were added to your existing key. Its balance is now %d credits.", credits, res.Balance), Help: "Questions? Email"})
+			return
+		}
+		first, err := store.ClaimKeyDisplay(s.ID)
+		if err != nil {
+			slog.Error("success page: failed to claim key display", "session_id", s.ID, "error", err)
+			show(messagePage, checkoutMessage{Title: "Payment received!", Text: "Your key is ready but could not be shown. Refresh this page in a minute.", Help: "If this message stays, email"})
+			return
+		}
+		if !first {
+			show(messagePage, checkoutMessage{Title: "Key already shown", Text: "This purchase created an API key, which was shown once when this page first opened.", Help: "If you did not save it, email"})
+			return
+		}
+		show(keyPage, res)
 	}
 }
 
@@ -381,14 +334,6 @@ function copyKey(){
 func CancelHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html><head><title>Gemot — Cancelled</title>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-</head>
-<body style="font-family:'Inter',system-ui,sans-serif;max-width:600px;margin:4rem auto;padding:1.5rem;background:#fafaf8;color:#0f172a;">
-<h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">Purchase cancelled</h1>
-<p style="color:#64748b;margin-bottom:1rem;">No charges were made.</p>
-<p><a href="https://gemot.dev" style="color:#4f46e5;">Return to gemot.dev</a></p>
-</body></html>`)
+		_ = messagePage.Execute(w, checkoutMessage{Title: "Purchase cancelled", Text: "No charges were made."})
 	}
 }

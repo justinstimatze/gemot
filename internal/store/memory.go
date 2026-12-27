@@ -32,6 +32,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +55,8 @@ type Backend interface {
 	// Audit log
 	LogAuditEvent(keyID, ip, method, deliberationID, agentID string)
 	GetAuditLog(deliberationID string, limit int) ([]map[string]string, error)
+	LogReads(keyID, op string, deliberationIDs []string)
+	PurgeReadLog(maxAge time.Duration) (int, error)
 
 	// Async-analysis job tracking
 	CreateJob(j *Job) error
@@ -259,16 +262,17 @@ func (m *MemoryStore) listSorted(pred func(*deliberation.Deliberation) bool, lim
 	return out
 }
 
-func (m *MemoryStore) ListDeliberations(_ context.Context, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+func (m *MemoryStore) ListDeliberations(ctx context.Context, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
+	admin := deliberation.IsAdmin(ctx)
 	pred := func(d *deliberation.Deliberation) bool {
 		// Mirror the Postgres adapter's visibility model: open delibs are
 		// listable; private/link delibs are listable only by their creator
 		// or someone in the ACL.
-		if d.Visibility == "open" || d.Visibility == "" {
+		if admin || d.Visibility == "open" || d.Visibility == "" {
 			return true
-		}
-		if keyID == "" {
-			return false
 		}
 		if d.CreatorKey == keyID {
 			return true
@@ -281,15 +285,19 @@ func (m *MemoryStore) ListDeliberations(_ context.Context, limit, offset int, ke
 	return m.listSorted(pred, limit, offset), nil
 }
 
-func (m *MemoryStore) ListByGroup(_ context.Context, groupID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+func (m *MemoryStore) ListByGroup(ctx context.Context, groupID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
+	admin := deliberation.IsAdmin(ctx)
 	pred := func(d *deliberation.Deliberation) bool {
 		if d.GroupID != groupID {
 			return false
 		}
-		if d.Visibility == "open" || d.Visibility == "" {
+		if admin || d.Visibility == "open" || d.Visibility == "" {
 			return true
 		}
-		if keyID != "" && (d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID])) {
+		if d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID]) {
 			return true
 		}
 		return false
@@ -297,7 +305,11 @@ func (m *MemoryStore) ListByGroup(_ context.Context, groupID string, limit, offs
 	return m.listSorted(pred, limit, offset), nil
 }
 
-func (m *MemoryStore) ListByAgent(_ context.Context, agentID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+func (m *MemoryStore) ListByAgent(ctx context.Context, agentID string, limit, offset int, keyID string) ([]deliberation.Deliberation, error) {
+	if err := deliberation.RequireCaller(ctx, keyID); err != nil {
+		return nil, err
+	}
+	admin := deliberation.IsAdmin(ctx)
 	// "Deliberations involving this agent" = ones where the agent has
 	// submitted at least one position. Private delibs still gated by keyID.
 	m.mu.RLock()
@@ -312,10 +324,10 @@ func (m *MemoryStore) ListByAgent(_ context.Context, agentID string, limit, offs
 		if !involves[d.ID] {
 			return false
 		}
-		if d.Visibility == "open" || d.Visibility == "" {
+		if admin || d.Visibility == "open" || d.Visibility == "" {
 			return true
 		}
-		if keyID != "" && (d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID])) {
+		if d.CreatorKey == keyID || (m.acl[d.ID] != nil && m.acl[d.ID][keyID]) {
 			return true
 		}
 		return false
@@ -1198,6 +1210,29 @@ func (m *MemoryStore) LogAuditEvent(keyID, ip, method, deliberationID, agentID s
 	})
 }
 
+// LogReads matches *DB.LogReads.
+func (m *MemoryStore) LogReads(keyID, op string, deliberationIDs []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range deliberationIDs {
+		if d := m.deliberations[id]; d != nil && d.Visibility != "" && d.Visibility != "open" {
+			m.auditLog = append(m.auditLog, auditEntry{KeyID: keyID, Method: readPrefix + op, DeliberationID: id, CreatedAt: time.Now().UTC()})
+		}
+	}
+}
+
+// PurgeReadLog matches *DB.PurgeReadLog.
+func (m *MemoryStore) PurgeReadLog(maxAge time.Duration) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := len(m.auditLog)
+	cutoff := time.Now().Add(-maxAge)
+	m.auditLog = slices.DeleteFunc(m.auditLog, func(e auditEntry) bool {
+		return strings.HasPrefix(e.Method, readPrefix) && e.CreatedAt.Before(cutoff)
+	})
+	return before - len(m.auditLog), nil
+}
+
 // GetAuditLog returns the most recent entries for a deliberation, newest
 // first, capped at limit. Returns []map[string]string to match
 // *DB.GetAuditLog's shape (lets MCP admin tool serialize uniformly).
@@ -1207,7 +1242,7 @@ func (m *MemoryStore) GetAuditLog(deliberationID string, limit int) ([]map[strin
 	var out []map[string]string
 	for i := len(m.auditLog) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
 		e := m.auditLog[i]
-		if e.DeliberationID == deliberationID {
+		if e.DeliberationID == deliberationID && !strings.HasPrefix(e.Method, readPrefix) {
 			out = append(out, map[string]string{
 				"key_id":          e.KeyID,
 				"ip":              e.IP,

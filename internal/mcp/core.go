@@ -36,7 +36,7 @@ func CorePublishPosition(ctx context.Context, svc *deliberation.Service, positio
 	if positionID == "" {
 		return fmt.Errorf("position_id is required")
 	}
-	if keyID != "" {
+	if !deliberation.IsAdmin(ctx) {
 		pos, err := svc.GetPositionByID(ctx, positionID)
 		if err != nil {
 			return fmt.Errorf("position not found")
@@ -303,27 +303,19 @@ func CoreGetVotes(ctx context.Context, svc *deliberation.Service, deliberationID
 }
 
 // CoreListByGroup lists deliberations in a group.
-func CoreListByGroup(ctx context.Context, svc *deliberation.Service, groupID, keyID string, isAdmin bool, limit, offset int) ([]deliberation.Deliberation, error) {
+func CoreListByGroup(ctx context.Context, svc *deliberation.Service, groupID, keyID string, limit, offset int) ([]deliberation.Deliberation, error) {
 	if groupID == "" {
 		return nil, fmt.Errorf("group_id is required")
 	}
-	effectiveKeyID := keyID
-	if isAdmin {
-		effectiveKeyID = "" // admins see all, empty keyID matches the OR condition
-	}
-	return svc.ListByGroup(ctx, groupID, limit, offset, effectiveKeyID)
+	return svc.ListByGroup(ctx, groupID, limit, offset, keyID)
 }
 
 // CoreListByAgent lists deliberations an agent has participated in.
-func CoreListByAgent(ctx context.Context, svc *deliberation.Service, agentID, keyID string, isAdmin bool, limit, offset int) ([]deliberation.Deliberation, error) {
+func CoreListByAgent(ctx context.Context, svc *deliberation.Service, agentID, keyID string, limit, offset int) ([]deliberation.Deliberation, error) {
 	if agentID == "" {
 		return nil, fmt.Errorf("agent_id is required")
 	}
-	effectiveKeyID := keyID
-	if isAdmin {
-		effectiveKeyID = ""
-	}
-	return svc.ListByAgent(ctx, agentID, limit, offset, effectiveKeyID)
+	return svc.ListByAgent(ctx, agentID, limit, offset, keyID)
 }
 
 // CoreFulfillCommitment marks a commitment as fulfilled. Standing is
@@ -353,12 +345,12 @@ func CoreAgentReputation(ctx context.Context, svc *deliberation.Service, agentID
 	return svc.AgentReputation(ctx, agentID, groupID)
 }
 
-// CoreCancelAnalysis cancels an in-progress analysis after access check.
+// CoreCancelAnalysis cancels an in-progress analysis, for the creator or admin.
 func CoreCancelAnalysis(ctx context.Context, svc *deliberation.Service, deliberationID, keyID string) error {
 	if deliberationID == "" {
 		return fmt.Errorf("deliberation_id is required")
 	}
-	if err := svc.CheckAccess(ctx, deliberationID, keyID); err != nil {
+	if err := svc.CheckOwner(ctx, deliberationID, keyID); err != nil {
 		return err
 	}
 	return svc.CancelAnalysis(ctx, deliberationID)

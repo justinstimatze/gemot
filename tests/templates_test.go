@@ -111,8 +111,8 @@ func TestSetTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Creator can change template (empty keyID since no auth in test)
-	err = svc.SetTemplate(context.Background(), d.ID, "parliament", "")
+	// Admin may change the template (there is no key in this test)
+	err = svc.SetTemplate(deliberation.WithAdmin(context.Background()), d.ID, "parliament", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestSetTemplateAppliesDefaultRules(t *testing.T) {
 	}
 
 	// Apply parliament template
-	if err := svc.SetTemplate(context.Background(), d.ID, "parliament", ""); err != nil {
+	if err := svc.SetTemplate(deliberation.WithAdmin(context.Background()), d.ID, "parliament", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -245,7 +245,7 @@ func TestSetTemplateReplacesRulesFromOldTemplate(t *testing.T) {
 	}
 
 	// Apply parliament template — should replace ALL rules with parliament's defaults
-	if err := svc.SetTemplate(context.Background(), d.ID, "parliament", ""); err != nil {
+	if err := svc.SetTemplate(deliberation.WithAdmin(context.Background()), d.ID, "parliament", ""); err != nil {
 		t.Fatal(err)
 	}
 

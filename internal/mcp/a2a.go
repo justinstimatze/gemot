@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/justinstimatze/gemot/internal/deliberation"
+	"github.com/justinstimatze/gemot/internal/llm"
 	"github.com/justinstimatze/gemot/internal/payments"
 	"github.com/justinstimatze/gemot/internal/principal"
 	"github.com/justinstimatze/gemot/internal/store"
@@ -130,25 +131,22 @@ func A2AAuthMiddleware(
 						code := sandboxCodeFromParams(op, params)
 						if code != "" {
 							jc, _, err := sandboxResolver.LookupJoinCode(ctx, code)
-							if err == nil && jc != nil && time.Now().Before(jc.ExpiresAt) {
+							// A code admits its holder to one deliberation. join
+							// takes the deliberation from the code itself.
+							sameDelib := err == nil && jc != nil &&
+								(action == "join" || str(params, "deliberation_id") == jc.DeliberationID)
+							if sameDelib && time.Now().Before(jc.ExpiresAt) {
 								ip := ClientIP(r)
 								if sandboxLimiter != nil && !sandboxLimiter.Allow("sbx-a2a:"+ip) {
 									writeA2AError(w, nil, -32000, "sandbox rate limit exceeded — slow down or get an API key")
 									return
 								}
-								// Set a distinct keyID so downstream
-								// CheckAccess runs the visibility check
-								// instead of treating the caller as
-								// admin (empty keyID). Format is
-								// "sbx:<first-8-chars-of-code>" so logs
-								// remain legible and the value is stable
-								// across a sandbox session.
-								codeBucket := code
-								if len(codeBucket) > 8 {
-									codeBucket = codeBucket[:8]
-								}
+								// Same per-IP identity /mcp gives sandbox
+								// callers. It is not derived from the join
+								// code: everyone invited shares that, so
+								// they could act as each other.
 								ctx = context.WithValue(ctx, payments.ContextKeySandbox{}, true)
-								ctx = context.WithValue(ctx, payments.ContextKeyKeyID{}, "sbx:"+codeBucket)
+								ctx = context.WithValue(ctx, payments.ContextKeyKeyID{}, payments.SandboxKeyID(apiSecret, ip))
 								next.ServeHTTP(w, r.WithContext(ctx))
 								return
 							}
@@ -264,8 +262,12 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 		checkAccess := func(deliberationID string) error {
 			return svc.CheckAccess(ctx, deliberationID, keyID)
 		}
-		// Credit deduction helper for LLM calls
+		// Credit deduction helper for LLM calls. Every paid action takes its
+		// model through here, so this is also where the model is validated.
 		deductCredits := func(model string) (int, error) {
+			if model != "" && !llm.AllowedModels[model] {
+				return 0, fmt.Errorf("unsupported model %q — allowed: %s", model, llm.AllowedModelList())
+			}
 			if isAdmin || creditStore == nil || token == "" || !strings.HasPrefix(token, "gmt_") {
 				return 0, nil
 			}
@@ -282,8 +284,10 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 			}
 		}
 
-		// Audit log write operations
 		action := str(req.Params, "action")
+		ctx = withReadScope(ctx, keyID, "/a2a", strings.TrimPrefix(req.Method, "gemot/"), action)
+
+		// Audit log write operations
 		if auditLog != nil {
 			writeOps := map[string]map[string]bool{
 				"gemot/deliberation": {"create": true, "delete": true, "set_template": true},
@@ -305,7 +309,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 		// Helper to scope agent IDs. Colons stripped to prevent namespace impersonation.
 		scope := func(agentID string) string {
 			agentID = strings.ReplaceAll(agentID, ":", "_")
-			if keyID == "" || agentID == "" {
+			if isAdmin || agentID == "" {
 				return agentID
 			}
 			return keyID + ":" + agentID
@@ -408,7 +412,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 				if v, ok := s["offset"].(float64); ok {
 					pgOffset = int(v)
 				}
-				delibs, err := CoreListByGroup(ctx, svc, str(s, "group_id"), keyID, isAdmin, pgLimit, pgOffset)
+				delibs, err := CoreListByGroup(ctx, svc, str(s, "group_id"), keyID, pgLimit, pgOffset)
 				if err != nil {
 					writeA2AError(w, req.ID, -32000, sanitizeError(err))
 					return
@@ -423,7 +427,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 				if v, ok := s["offset"].(float64); ok {
 					pgOffset = int(v)
 				}
-				delibs, err := CoreListByAgent(ctx, svc, str(s, "agent_id"), keyID, isAdmin, pgLimit, pgOffset)
+				delibs, err := CoreListByAgent(ctx, svc, str(s, "agent_id"), keyID, pgLimit, pgOffset)
 				if err != nil {
 					writeA2AError(w, req.ID, -32000, sanitizeError(err))
 					return
@@ -517,7 +521,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32603, sanitizeError(err))
 					return
 				}
-				delibs, err := CoreListByGroup(ctx, svc, groupID, keyID, isAdmin, 0, 0)
+				delibs, err := CoreListByGroup(ctx, svc, groupID, keyID, 0, 0)
 				if err != nil {
 					writeA2AError(w, req.ID, -32603, sanitizeError(err))
 					return
@@ -779,7 +783,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
-				RunAnalysisAsync(svc, jobDB, creditStore, deliberationID, str(s, "model"), keyID, creditCost)
+				RunAnalysisAsync(svc, jobDB, creditStore, deliberationID, str(s, "model"), token, creditCost)
 				writeA2AResult(w, req.ID, map[string]string{
 					"status":          "analysis started",
 					"deliberation_id": deliberationID,
@@ -832,7 +836,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 
 			case "update_result":
 				deliberationID := str(s, "deliberation_id")
-				if err := checkAccess(deliberationID); err != nil {
+				if err := svc.CheckOwner(ctx, deliberationID, keyID); err != nil {
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
@@ -936,7 +940,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
-				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, keyID, creditCost)
+				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, token, creditCost)
 				writeA2AResult(w, req.ID, result)
 
 			case "follow_up":
@@ -965,7 +969,7 @@ func A2AHandler(svc *deliberation.Service, creditStore *payments.CreditStore, au
 					writeA2AError(w, req.ID, -32000, err.Error())
 					return
 				}
-				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, keyID, creditCost)
+				RunAnalysisAsync(svc, jobDB, creditStore, result.DeliberationID, result.Model, token, creditCost)
 				writeA2AResult(w, req.ID, result)
 
 			default:

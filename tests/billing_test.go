@@ -67,15 +67,6 @@ func TestCreditStoreBasics(t *testing.T) {
 		t.Fatalf("expected 1450, got %d", newBalance)
 	}
 
-	// Add credits by email
-	_, returnedBalance, err := store.AddCreditsByEmail("test@example.com", 100)
-	if err != nil {
-		t.Fatalf("adding by email: %v", err)
-	}
-	if returnedBalance != 1550 {
-		t.Fatalf("expected 1550, got %d", returnedBalance)
-	}
-
 	// Invalid key
 	valid, err = store.ValidateKey("gmt_nonexistent")
 	if err != nil {
@@ -86,7 +77,7 @@ func TestCreditStoreBasics(t *testing.T) {
 	}
 
 	// Zero balance = invalid
-	remaining, _ = store.Deduct(key, 1550)
+	remaining, _ = store.Deduct(key, 1450)
 	if remaining != 0 {
 		t.Fatalf("expected 0 remaining, got %d", remaining)
 	}

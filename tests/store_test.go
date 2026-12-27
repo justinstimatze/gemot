@@ -12,11 +12,17 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/justinstimatze/gemot/internal/deliberation"
+	"github.com/justinstimatze/gemot/internal/payments"
 	"github.com/justinstimatze/gemot/internal/store"
 )
 
 // testDSN returns the Postgres DSN for tests.
 // Uses DATABASE_URL env var, falling back to a local default.
+// adminCtx is the context of a caller holding the admin secret.
+func adminCtx() context.Context {
+	return context.WithValue(context.Background(), payments.ContextKeyIsAdmin{}, true)
+}
+
 func testDSN() string {
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		return dsn
@@ -142,7 +148,7 @@ func TestDeliberationCRUD(t *testing.T) {
 		t.Fatalf("expected topic 'AI Safety', got %q", got.Topic)
 	}
 
-	list, err := db.ListDeliberations(context.Background(), 0, 0, "")
+	list, err := db.ListDeliberations(adminCtx(), 0, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
